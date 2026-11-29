@@ -271,10 +271,10 @@ describe('Dreaming status presentation & unified SessionsView merging', () => {
         proactive: expect.objectContaining({
           remindersEnabled: true,
           reminderCreationMode: 'silent',
-          delegationFollowupEnabled: true,
           quietHoursEnabled: true,
           quietHoursStart: '00:00',
           quietHoursEnd: '08:00',
+          skipNonWorkdays: false,
           autoCodeEnabled: true,
           branchPrefix: 'agent/',
         }),

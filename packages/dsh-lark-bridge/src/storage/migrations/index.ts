@@ -16,6 +16,7 @@ import { HOT_RELOAD_REATTACH_MIGRATION } from './011-hot-reload-reattach.js'
 import { COT_ORPHAN_TRACKING_MIGRATION } from './012-cot-orphan-tracking.js'
 import { SESSION_TIER_ROUTING_MIGRATION } from './013-session-tier-routing.js'
 import { TELEMETRY_LISTENER_RULES_MIGRATION } from './014-telemetry-listener-rules.js'
+import { SCHEDULE_SKIP_NON_WORKDAYS_MIGRATION } from './015-schedule-skip-non-workdays.js'
 
 export type { SqlMigration }
 export {
@@ -33,6 +34,7 @@ export {
   COT_ORPHAN_TRACKING_MIGRATION,
   SESSION_TIER_ROUTING_MIGRATION,
   TELEMETRY_LISTENER_RULES_MIGRATION,
+  SCHEDULE_SKIP_NON_WORKDAYS_MIGRATION,
 }
 
 export const ALL_MIGRATIONS: readonly SqlMigration[] = [
@@ -50,6 +52,7 @@ export const ALL_MIGRATIONS: readonly SqlMigration[] = [
   COT_ORPHAN_TRACKING_MIGRATION,
   SESSION_TIER_ROUTING_MIGRATION,
   TELEMETRY_LISTENER_RULES_MIGRATION,
+  SCHEDULE_SKIP_NON_WORKDAYS_MIGRATION,
 ]
 
 export const ENTITY_TABLE_NAMES = [

@@ -2236,7 +2236,7 @@ export class ObservabilityRepo {
         explicitName ||
         (isDelegation ? '委派事项跟进' : grp?.listener.name?.trim() || '主动监听')
       const kind: 'group' | 'delegation' = isDelegation ? 'delegation' : 'group'
-      const enabled = kind === 'delegation' ? true : Boolean(grp?.enabled && grp?.listener.enabled)
+      const enabled = kind === 'delegation' ? false : Boolean(grp?.enabled && grp?.listener.enabled)
       const templateKey =
         kind === 'group' && grp?.listener.templateKey ? grp.listener.templateKey : undefined
       return {

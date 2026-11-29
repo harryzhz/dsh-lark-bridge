@@ -161,35 +161,45 @@ export const DEFAULT_BOT_DREAMING_CONFIG: z.output<typeof BotDreamingConfigSchem
 
 export const ReminderCreationModeSchema = z.enum(['silent', 'notify', 'confirm'])
 
-export const BotProactiveConfigSchema = z.object({
-  remindersEnabled: z.boolean().default(false),
-  reminderCreationMode: ReminderCreationModeSchema.default('silent'),
-  delegationFollowupEnabled: z.boolean().default(false),
-  quietHoursEnabled: z.boolean().default(true),
-  quietHoursStart: z
-    .string()
-    .default('00:00')
-    .transform((v) => normalizeHHMM(v, '00:00')),
-  quietHoursEnd: z
-    .string()
-    .default('08:00')
-    .transform((v) => normalizeHHMM(v, '08:00')),
-  skipWeekends: z.boolean().default(false),
-  autoCodeEnabled: z.boolean().default(false),
-  branchPrefix: z
-    .string()
-    .default('agent/')
-    .transform((v) => v.trim() || 'agent/'),
-})
+function migrateLegacyProactiveInput(input: unknown): unknown {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return input
+  const rec = { ...(input as Record<string, unknown>) }
+  if (rec.skipNonWorkdays === undefined && typeof rec.skipWeekends === 'boolean') {
+    rec.skipNonWorkdays = rec.skipWeekends
+  }
+  return rec
+}
+
+export const BotProactiveConfigSchema = z.preprocess(
+  migrateLegacyProactiveInput,
+  z.object({
+    remindersEnabled: z.boolean().default(false),
+    reminderCreationMode: ReminderCreationModeSchema.default('silent'),
+    quietHoursEnabled: z.boolean().default(true),
+    quietHoursStart: z
+      .string()
+      .default('00:00')
+      .transform((v) => normalizeHHMM(v, '00:00')),
+    quietHoursEnd: z
+      .string()
+      .default('08:00')
+      .transform((v) => normalizeHHMM(v, '08:00')),
+    skipNonWorkdays: z.boolean().default(false),
+    autoCodeEnabled: z.boolean().default(false),
+    branchPrefix: z
+      .string()
+      .default('agent/')
+      .transform((v) => v.trim() || 'agent/'),
+  }),
+)
 
 export const DEFAULT_BOT_PROACTIVE_CONFIG: z.output<typeof BotProactiveConfigSchema> = {
   remindersEnabled: false,
   reminderCreationMode: 'silent',
-  delegationFollowupEnabled: false,
   quietHoursEnabled: true,
   quietHoursStart: '00:00',
   quietHoursEnd: '08:00',
-  skipWeekends: false,
+  skipNonWorkdays: false,
   autoCodeEnabled: false,
   branchPrefix: 'agent/',
 }
@@ -639,7 +649,6 @@ export function buildDefaultNewBotSettings(
       proactive: {
         ...DEFAULT_BOT_PROACTIVE_CONFIG,
         remindersEnabled: true,
-        delegationFollowupEnabled: true,
         autoCodeEnabled: true,
       },
     },
@@ -1167,8 +1176,6 @@ export type RoutingDecision =
       readonly receivedReactionEmoji?: string
       readonly allowSilentEmptyReply: boolean
       readonly autoCloseAfterCompletion: boolean
-      readonly silentOnly?: boolean
-      readonly delegationFollowup?: boolean
       readonly idleCloseMs?: number
       readonly roleReminder?: string
       readonly turnReminders: readonly string[]

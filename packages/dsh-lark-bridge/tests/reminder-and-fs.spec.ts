@@ -744,7 +744,7 @@ describe('ProactiveReminderService one-shot lifecycle, origin auto-routing & con
 
     let hop3Id = ''
     turnHandler = async (sid) => {
-      // Exceeding 6h total chain window is also blocked
+      // Exceeding 14-day total chain window is blocked
       await expect(
         reminders.create(
           {
@@ -754,7 +754,7 @@ describe('ProactiveReminderService one-shot lifecycle, origin auto-routing & con
             replyToMessageId: 'om_root_guard',
             title: '核查同步任务',
             prompt: '超窗续查',
-            afterSeconds: 5 * 3600,
+            afterSeconds: 15 * 24 * 3600,
           },
           baseNow + 7200_000,
         ),
@@ -800,6 +800,43 @@ describe('ProactiveReminderService one-shot lifecycle, origin auto-routing & con
     // Prompt injected on depth=3 explicitly warns agent not to re-chain
     expect(submittedPrompts[submittedPrompts.length - 1]).toContain('本轮为链末次核查')
     expect(submittedPrompts[submittedPrompts.length - 1]).toContain('lark-bridge silence')
+
+    // 6. Future reminder scheduled a full week ahead ("next week") still allows chained deferral once it fires
+    const nextWeekTarget = new Date(baseNow + 8 * 24 * 3600_000)
+    const nextWeekRoot = await reminders.create(
+      {
+        botId: 'guard-bot',
+        chatId: 'oc_ops',
+        replyToMessageId: 'om_next_week_root',
+        title: '下周三上线核查',
+        prompt: '核查下周三发版状态',
+        mentions: [{ openId: 'ou_owner', name: 'Alex' }],
+        at: nextWeekTarget.toISOString(),
+      },
+      baseNow,
+    )
+    const fireAtMs = nextWeekTarget.getTime()
+    let deferredNextWeekId = ''
+    turnHandler = async (sid) => {
+      const deferred = await reminders.create(
+        {
+          sessionId: sid,
+          botId: 'guard-bot',
+          chatId: 'oc_ops',
+          replyToMessageId: 'om_next_week_root',
+          title: '顺延复查下周三上线',
+          prompt: '负责人回复下午发布，2 小时后复查',
+          afterSeconds: 7200,
+        },
+        fireAtMs,
+      )
+      deferredNextWeekId = deferred.id
+      expect(deferred.chainDepth).toBe(1)
+      expect(deferred.chainStartedAtMs).toBe(fireAtMs)
+      return REMINDER_SILENT_SENTINEL
+    }
+    await reminders.runNow(nextWeekRoot.id, fireAtMs)
+    expect(deferredNextWeekId).toBeTruthy()
 
     await reminders.stop()
   })
@@ -1044,7 +1081,7 @@ describe('ProactiveReminderService one-shot lifecycle, origin auto-routing & con
       ),
     ).rejects.toThrow('群聊提醒必须至少指定一位主负责人')
 
-    // 2. Delegation reminder hydrates empty names and deduplicates ccMentions against mentions
+    // 2. Unified reminder hydrates empty names, deduplicates ccMentions against mentions, and accepts legacy --kind gracefully
     const rootDel = await reminders.create(
       {
         botId: 'del-bot',
@@ -1062,15 +1099,15 @@ describe('ProactiveReminderService one-shot lifecycle, origin auto-routing & con
       },
       baseNow,
     )
-    expect(rootDel.kind).toBe('delegation')
+    expect(rootDel.kind).toBeUndefined()
     expect(rootDel.mentions).toEqual([{ openId: 'ou_bob', name: 'Bob' }])
     expect(rootDel.ccMentions).toEqual([{ openId: 'ou_alex', name: 'Alex' }])
 
     // 3. Updating group reminder to empty mentions is also rejected
     expect(() => reminders.update(rootDel.id, { mentions: [] })).toThrow('至少保留一位主负责人')
 
-    // 4. Chained delegation deferral: allows 10m (600s) hop-1 backoff (rejects < 600s),
-    //    auto-inherits kind/mentions/ccMentions from parent, and allows > 6h (within 24h) window!
+    // 4. Unified chained deferral: allows 10m (600s) hop-1 backoff (rejects < 600s),
+    //    auto-inherits mentions/ccMentions from parent, and supports multi-day / overnight window!
     let hop1Id = ''
     turnHandler = async (sid) => {
       await expect(
@@ -1101,7 +1138,7 @@ describe('ProactiveReminderService one-shot lifecycle, origin auto-routing & con
         baseNow + 600_000,
       )
       hop1Id = hop1.id
-      expect(hop1.kind).toBe('delegation')
+      expect(hop1.kind).toBeUndefined()
       expect(hop1.mentions).toEqual([{ openId: 'ou_bob', name: 'Bob' }])
       expect(hop1.ccMentions).toEqual([{ openId: 'ou_alex', name: 'Alex' }])
       expect(hop1.chainDepth).toBe(1)
@@ -1609,7 +1646,7 @@ describe('Local directory picker HTTP API & lark-bridge worktree CLI', () => {
           quietHoursEnabled: true,
           quietHoursStart: '23:00',
           quietHoursEnd: '09:00',
-          skipWeekends: true,
+          skipNonWorkdays: true,
           autoCodeEnabled: false,
           branchPrefix: 'agent/',
         },
@@ -1651,7 +1688,7 @@ describe('Local directory picker HTTP API & lark-bridge worktree CLI', () => {
 
     const mentions = [{ openId: 'ou_wknd_owner', name: 'Alex' }]
 
-    // 1. Saturday afternoon normal reminder -> deferred to Monday 09:00 with deferredReason='weekend'
+    // 1. Saturday afternoon normal reminder -> deferred to Monday 09:00 with deferredReason='non_workday'
     const satNow = new Date(2026, 10, 28, 14, 0, 0).getTime()
     const satNormal = await reminders.create(
       {
@@ -1670,9 +1707,46 @@ describe('Local directory picker HTTP API & lark-bridge worktree CLI', () => {
     expect(satDeferred.getDate()).toBe(30)
     expect(satDeferred.getHours()).toBe(9)
     expect(satDeferred.getMinutes()).toBe(0)
-    expect(satNormal.deferredReason).toBe('weekend')
+    expect(satNormal.deferredReason).toBe('non_workday')
     expect(satNormal.deferredFromScheduledAt).toBe(new Date(satNow + 1800_000).toISOString())
-    expect(store.listEvents(10)[0]?.summary).toContain('避开周末顺延自')
+    expect(store.listEvents(10)[0]?.summary).toContain('避开非工作日顺延自')
+
+    // 1b. Statutory holiday (National Day 2026-10-01) defers past entire break to 2026-10-08 09:00,
+    //     while makeup workday Saturday (2026-10-10) fires normally!
+    const oct1Now = new Date(2026, 9, 1, 10, 0, 0).getTime()
+    const holidayNormal = await reminders.create(
+      {
+        botId: 'wknd-bot',
+        chatId: 'oc_weekday_team',
+        replyToMessageId: 'om_oct1_holiday',
+        title: '国庆常规跟进',
+        prompt: '核查节后发版准备',
+        mentions,
+        afterSeconds: 1800,
+      },
+      oct1Now,
+    )
+    const oct1Deferred = new Date(holidayNormal.scheduledAt)
+    expect(oct1Deferred.getMonth()).toBe(9)
+    expect(oct1Deferred.getDate()).toBe(8)
+    expect(oct1Deferred.getHours()).toBe(9)
+    expect(holidayNormal.deferredReason).toBe('non_workday')
+
+    const oct10MakeupNow = new Date(2026, 9, 10, 10, 0, 0).getTime()
+    const makeupNormal = await reminders.create(
+      {
+        botId: 'wknd-bot',
+        chatId: 'oc_weekday_team',
+        replyToMessageId: 'om_oct10_makeup',
+        title: '补班日正常跟进',
+        prompt: '核查补班日上线',
+        mentions,
+        afterSeconds: 1800,
+      },
+      oct10MakeupNow,
+    )
+    expect(makeupNormal.deferredReason).toBeUndefined()
+    expect(new Date(makeupNormal.scheduledAt).getDate()).toBe(10)
 
     // 2. Manual update clears deferral metadata
     const edited = reminders.update(
@@ -1684,7 +1758,7 @@ describe('Local directory picker HTTP API & lark-bridge worktree CLI', () => {
     expect(edited.deferredReason).toBeUndefined()
     expect(new Date(edited.scheduledAt).getDay()).toBe(0)
 
-    // 3. Saturday high urgency reminder bypasses weekend deferral
+    // 3. Saturday high urgency reminder bypasses non-workday deferral
     const satHigh = await reminders.create(
       {
         botId: 'wknd-bot',
@@ -1703,7 +1777,6 @@ describe('Local directory picker HTTP API & lark-bridge worktree CLI', () => {
     expect(new Date(satHigh.scheduledAt).getDay()).toBe(6)
 
     // 4. Friday evening chain hop landing in Friday 23:30 quiet hours -> deferred to Monday 09:00
-    //    MUST NOT be falsely rejected by MAX_REMINDER_CHAIN_WINDOW_MS (6h) since raw target was within 3h!
     const fri2000 = new Date(2026, 10, 27, 20, 0, 0).getTime()
     const friRoot = await reminders.create(
       {
@@ -1728,13 +1801,13 @@ describe('Local directory picker HTTP API & lark-bridge worktree CLI', () => {
           replyToMessageId: 'om_fri_chain',
           title: '顺延核查周五发版',
           prompt: '确认最终发版结果',
-          afterSeconds: 9000, // Friday 23:30 -> quiet hours + weekend -> Monday 09:00
+          afterSeconds: 9000, // Friday 23:30 -> quiet hours + non-workday -> Monday 09:00
         },
         fri2100,
       )
       hopId = hop1.id
       expect(hop1.chainDepth).toBe(1)
-      expect(hop1.deferredReason).toBe('quiet_hours_and_weekend')
+      expect(hop1.deferredReason).toBe('quiet_hours_and_non_workday')
       const mon = new Date(hop1.scheduledAt)
       expect(mon.getDay()).toBe(1)
       expect(mon.getDate()).toBe(30)
@@ -1743,6 +1816,37 @@ describe('Local directory picker HTTP API & lark-bridge worktree CLI', () => {
     }
     await reminders.runNow(friRoot.id, fri2100)
     expect(hopId).toBeTruthy()
+
+    // 5. `lark-bridge workday` CLI deterministically evaluates holidays, makeup days, and next workday offline
+    const cliPath = join(process.cwd(), 'packages/dsh-bundle/bin/lark-bridge.mjs')
+    const holidayOut = JSON.parse(
+      execFileSync(process.execPath, [cliPath, 'workday', '2026-10-01', '--next'], {
+        encoding: 'utf8',
+      }),
+    ) as Record<string, unknown>
+    expect(holidayOut).toMatchObject({
+      ok: true,
+      date: '2026-10-01',
+      isWorkday: false,
+      isNonWorkday: true,
+      reason: 'holiday',
+      holidayName: '国庆节',
+      nextWorkday: '2026-10-08',
+      targetWorkday: '2026-10-08',
+    })
+    const makeupOut = JSON.parse(
+      execFileSync(process.execPath, [cliPath, 'workday', '2026-10-10'], {
+        encoding: 'utf8',
+      }),
+    ) as Record<string, unknown>
+    expect(makeupOut).toMatchObject({
+      ok: true,
+      date: '2026-10-10',
+      isWorkday: true,
+      isNonWorkday: false,
+      reason: 'makeup_workday',
+      holidayName: '国庆节',
+    })
 
     await reminders.stop()
   })

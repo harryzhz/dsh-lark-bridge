@@ -5,14 +5,17 @@ import {
   expandWorkingDir,
   type BotProactiveConfig,
 } from './types.js'
+import {
+  findNextWorkday,
+  isNonWorkday,
+  type WorkdayCalendarOptions,
+} from './workday.js'
 
 export const REMINDER_SILENT_SENTINEL = '<no_reminder_needed/>'
 export const MAX_REMINDER_CHAIN_DEPTH = 3
-export const MAX_REMINDER_CHAIN_WINDOW_MS = 6 * 60 * 60_000
-export const MAX_DELEGATION_CHAIN_WINDOW_MS = 24 * 60 * 60_000
+export const MAX_REMINDER_CHAIN_WINDOW_MS = 14 * 24 * 60 * 60_000
 export const MAX_REMINDER_PROMPT_CHARS = 2400
-export const MIN_CHAINED_REMINDER_BACKOFF_SECONDS: readonly number[] = [1800, 3600, 7200]
-export const MIN_DELEGATION_CHAIN_BACKOFF_SECONDS: readonly number[] = [600, 1800, 3600]
+export const MIN_CHAINED_REMINDER_BACKOFF_SECONDS: readonly number[] = [600, 1800, 3600]
 export const MAX_REMINDER_RESTART_RETRIES = 1
 export const STALE_REMINDER_RETRY_WINDOW_MS = 2 * 60 * 60_000
 export const RESTART_RETRY_DELAY_MS = 15_000
@@ -23,6 +26,9 @@ export type ReminderUrgency = z.infer<typeof ReminderUrgencySchema>
 
 export const ReminderDeferReasonSchema = z.enum([
   'quiet_hours',
+  'non_workday',
+  'quiet_hours_and_non_workday',
+  // Legacy values preserved for reading historical archived reminders.
   'weekend',
   'quiet_hours_and_weekend',
 ])
@@ -31,7 +37,7 @@ export type ReminderDeferReason = z.infer<typeof ReminderDeferReasonSchema>
 export const LarkReminderKindSchema = z.enum(['general', 'delegation'])
 export type LarkReminderKind = z.infer<typeof LarkReminderKindSchema>
 
-const DEFAULT_WEEKEND_RESUME_MINUTES = 9 * 60
+const DEFAULT_NON_WORKDAY_RESUME_MINUTES = 9 * 60
 
 function parseHHMMToMinutes(hhmm: string): number | undefined {
   const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(hhmm.trim())
@@ -41,23 +47,28 @@ function parseHHMMToMinutes(hhmm: string): number | undefined {
 
 /**
  * Defers a `normal` urgency reminder that falls inside the bot's configured local
- * Quiet Hours window (`[start, end)`) and/or on a local weekend (Saturday/Sunday)
- * to the next permitted window (`quietHoursEnd` or Monday morning). `high` urgency
- * reminders always bypass both Quiet Hours and weekend deferral so real P0 alerts
- * are never delayed.
+ * Quiet Hours window (`[start, end)`) and/or on a local non-workday (weekends and
+ * statutory holidays, while respecting weekend makeup workdays) to the next permitted
+ * working window (`quietHoursEnd` or next workday 09:00). `high` urgency reminders
+ * always bypass both Quiet Hours and non-workday deferral so real P0 alerts are never
+ * delayed.
  */
 export function applyQuietHoursDeferral(
   targetIso: string,
   config: Pick<BotProactiveConfig, 'quietHoursEnabled' | 'quietHoursStart' | 'quietHoursEnd'> & {
+    readonly skipNonWorkdays?: boolean
+    /** @deprecated Legacy alias for `skipNonWorkdays`. */
     readonly skipWeekends?: boolean
   },
   urgency: ReminderUrgency = 'normal',
+  calendar?: WorkdayCalendarOptions,
 ): {
   readonly scheduledAt: string
   readonly deferredFrom?: string
   readonly deferredReason?: ReminderDeferReason
 } {
-  if (urgency === 'high' || (!config.quietHoursEnabled && !config.skipWeekends)) {
+  const skipNonWorkdays = Boolean(config.skipNonWorkdays ?? config.skipWeekends)
+  if (urgency === 'high' || (!config.quietHoursEnabled && !skipNonWorkdays)) {
     return { scheduledAt: targetIso }
   }
   const target = new Date(targetIso)
@@ -84,34 +95,30 @@ export function applyQuietHoursDeferral(
     return true
   }
 
-  const cursor = new Date(target.getTime())
+  let cursor = new Date(target.getTime())
   const shiftedByQuiet = shiftOutOfQuietHours(cursor)
 
-  let shiftedByWeekend = false
-  if (config.skipWeekends) {
-    const day = cursor.getDay()
-    if (day === 0 || day === 6) {
-      shiftedByWeekend = true
-      const daysToMonday = day === 6 ? 2 : 1
-      cursor.setDate(cursor.getDate() + daysToMonday)
-      const resumeMins =
-        hasQuietWindow && (overnight || startMins < DEFAULT_WEEKEND_RESUME_MINUTES)
-          ? endMins
-          : DEFAULT_WEEKEND_RESUME_MINUTES
-      cursor.setHours(Math.floor(resumeMins / 60), resumeMins % 60, 0, 0)
-      shiftOutOfQuietHours(cursor)
-    }
+  let shiftedByNonWorkday = false
+  if (skipNonWorkdays && isNonWorkday(cursor, calendar)) {
+    shiftedByNonWorkday = true
+    cursor = findNextWorkday(cursor, calendar)
+    const resumeMins =
+      hasQuietWindow && (overnight || startMins < DEFAULT_NON_WORKDAY_RESUME_MINUTES)
+        ? endMins
+        : DEFAULT_NON_WORKDAY_RESUME_MINUTES
+    cursor.setHours(Math.floor(resumeMins / 60), resumeMins % 60, 0, 0)
+    shiftOutOfQuietHours(cursor)
   }
 
-  if (!shiftedByQuiet && !shiftedByWeekend) {
+  if (!shiftedByQuiet && !shiftedByNonWorkday) {
     return { scheduledAt: targetIso }
   }
 
   const deferredReason: ReminderDeferReason =
-    shiftedByQuiet && shiftedByWeekend
-      ? 'quiet_hours_and_weekend'
-      : shiftedByWeekend
-        ? 'weekend'
+    shiftedByQuiet && shiftedByNonWorkday
+      ? 'quiet_hours_and_non_workday'
+      : shiftedByNonWorkday
+        ? 'non_workday'
         : 'quiet_hours'
 
   return {
@@ -282,8 +289,7 @@ export function composeProactiveSessionReminder(
   if (!config.remindersEnabled && !config.autoCodeEnabled) return undefined
 
   const absWorkDir = expandWorkingDir(input.workingDir) || input.workingDir
-  const delegationOn = Boolean(config.remindersEnabled && config.delegationFollowupEnabled)
-  const modeAttr = `reminders="${config.remindersEnabled ? config.reminderCreationMode : 'off'}" auto_code="${config.autoCodeEnabled ? 'on' : 'off'}"${delegationOn ? ' delegation="on"' : ''}`
+  const modeAttr = `reminders="${config.remindersEnabled ? config.reminderCreationMode : 'off'}" auto_code="${config.autoCodeEnabled ? 'on' : 'off'}"`
   const lines: string[] = [`<proactive ${modeAttr}>`]
 
   if (config.remindersEnabled) {
@@ -294,22 +300,17 @@ export function composeProactiveSessionReminder(
           ? '建后附可取消卡（正文勿重复说明）'
           : '后台静默生效（正文勿播报）'
     const quietRule =
-      config.quietHoursEnabled && config.skipWeekends
-        ? `；免打扰 ${config.quietHoursStart}–${config.quietHoursEnd} 且避开周末（普通顺延，仅 P0 止损传 \`--urgency high\`）`
+      config.quietHoursEnabled && config.skipNonWorkdays
+        ? `；夜间免打扰 ${config.quietHoursStart}–${config.quietHoursEnd} 且避开非工作日（普通顺延，P0 传 \`--urgency high\`）`
         : config.quietHoursEnabled
-          ? `；免打扰 ${config.quietHoursStart}–${config.quietHoursEnd}（普通顺延，仅 P0 止损传 \`--urgency high\`）`
-          : config.skipWeekends
-            ? '；避开周末（普通顺延至周一，仅 P0 止损传 `--urgency high`）'
+          ? `；夜间免打扰 ${config.quietHoursStart}–${config.quietHoursEnd}（普通顺延，P0 传 \`--urgency high\`）`
+          : config.skipNonWorkdays
+            ? '；避开非工作日（周末及法定节假日顺延至下一工作日，P0 传 `--urgency high`）'
             : ''
-    const maxChainHours = Math.round(MAX_REMINDER_CHAIN_WINDOW_MS / 3_600_000)
+    const maxChainDays = Math.round(MAX_REMINDER_CHAIN_WINDOW_MS / (24 * 3_600_000))
     lines.push(
-      `- **跟进提醒（\`lark-bridge reminder\`）**：仅用于明确锚点/待闭环（发版承诺、变更止损复查、待审、错峰交付）；纯问答或已有 \`schedule\` 不建。群聊必传 \`--mention\`（按需 \`--cc\`）；先 \`list\` 去重，单链限 ${MAX_REMINDER_CHAIN_DEPTH} 次/${maxChainHours}h，闭环调 \`lark-bridge silence\`；继承当前路由，${modeRule}${quietRule}，见 \`lark-bridge\` 技能。`,
+      `- **主动跟进提醒（\`lark-bridge reminder\`）**：用于待闭环锚点（发版/止损/待审/下周待办/群委派 A@B）；纯问答或已有 \`schedule\` 不建。首条可设未来日期（无时间紧急 10m、常规 1h），工作日必调 \`lark-bridge workday\`。群聊必 \`--mention\`（按需 \`--cc\`）；先 \`list\` 去重，续查限 ${MAX_REMINDER_CHAIN_DEPTH} 次/${maxChainDays} 天，闭环调 \`lark-bridge silence\`；${modeRule}${quietRule}，见 \`lark-bridge\` 技能。`,
     )
-    if (delegationOn) {
-      lines.push(
-        '- **委派跟进（`--kind delegation`）**：群内 A@B 明确行动指派（排查/修复/审批/CR/交付）后台静默建提醒（`--mention` B、`--cc` A；无时间则紧急故障 10m、常规 1h），仅记委派不插话调 `lark-bridge silence`。',
-      )
-    }
   }
 
   if (config.autoCodeEnabled) {
@@ -338,15 +339,13 @@ export interface ReminderTriggerPromptInput {
  */
 export function composeReminderTriggerPrompt(input: ReminderTriggerPromptInput): string {
   const { item } = input
-  const isDelegation = item.kind === 'delegation'
   const originDesc =
     item.origin.chatType === 'p2p'
       ? `私聊「${item.origin.userName || item.origin.userOpenId || '用户'}」(bot_id="${item.origin.botId}", open_id="${item.origin.userOpenId ?? ''}")`
       : `群聊「${item.origin.chatName || item.origin.chatId || ''}」(bot_id="${item.origin.botId}", chat_id="${item.origin.chatId ?? ''}", delivery="${item.origin.deliveryMode}"${item.origin.replyToMessageId ? `, thread_root="${item.origin.replyToMessageId}"` : ''})`
 
-  const kindAttr = isDelegation ? ' kind="delegation"' : ''
   const innerLines: string[] = [
-    `<reminder_trigger reminder_id="${escapeXmlAttr(item.id)}"${kindAttr} title="${escapeXmlAttr(item.title)}" now="${escapeXmlAttr(input.currentLocalTimeStr)}">`,
+    `<reminder_trigger reminder_id="${escapeXmlAttr(item.id)}" title="${escapeXmlAttr(item.title)}" now="${escapeXmlAttr(input.currentLocalTimeStr)}">`,
     `- 投递目标：${originDesc}`,
   ]
 
@@ -391,31 +390,31 @@ export function composeReminderTriggerPrompt(input: ReminderTriggerPromptInput):
     )
   } else {
     innerLines.push(
-      `- 链式续查额度：${currentDepth}/${MAX_REMINDER_CHAIN_DEPTH}（严禁将单次提醒用作无限轮询；若确需顺延复查且未超上限，须拉大间隔且仅写增量要点，勿复制长段历史日志）`,
+      `- 链式续查额度：${currentDepth}/${MAX_REMINDER_CHAIN_DEPTH}（严禁将单次提醒用作无限轮询；若确需顺延复查且未超上限，须拉大间隔且仅写增量要点，勿复制长段历史日志；跨天/下周顺延前先用 \`lark-bridge workday\` 确认工作日）`,
     )
   }
 
   const checkGuideline =
-    isDelegation && item.origin.chatType === 'group'
-      ? '  1. 同时核查原话题与群主消息流（运行 `lark-bridge history --limit 20` 及 `lark-bridge history --thread none --limit 20`），并按需核对关联 PR/工单/部署状态。'
-      : '  1. 先按下方指令核查最新事实（如 `lark-bridge history` 查看群内最新消息、检查仓库提交/分支/PR 或部署状态）。'
+    item.origin.chatType === 'group'
+      ? '  1. 同时核查原话题与群主消息流（运行 `lark-bridge history --limit 20` 及 `lark-bridge history --thread none --limit 20`），并按需核对关联提交/PR/工单/部署状态。'
+      : '  1. 先按下方指令核查最新事实（如 `lark-bridge history` 查看最新消息、检查仓库提交/分支/PR 或部署状态）。'
 
-  const delegationDeferLine =
-    isDelegation && currentDepth < MAX_REMINDER_CHAIN_DEPTH
-      ? '  3. 若主负责人已回复（如“收到/在看/稍后处理”）但**尚未给出最终结果**：不要在群内重复催办，请结合承诺时间或自适应延迟（紧急故障 10–30m，常规协作/CR/审批 1–2h）运行 `lark-bridge reminder create --kind delegation` 顺延复查（保留 `--mention` 主负责人与 `--cc` 发起人），再调用 `lark-bridge silence --reason "负责人已响应，已顺延复查"` 静默。'
+  const deferLine =
+    item.origin.chatType === 'group' && currentDepth < MAX_REMINDER_CHAIN_DEPTH
+      ? '  3. 若主负责人已回复（如“收到/在看/稍后处理”）但**尚未给出最终结果**：不要在群内重复催办，请结合承诺时间或自适应延迟（紧急故障 10–30m，常规协作/CR/审批 1–2h；跨天/下周顺延先用 `lark-bridge workday` 核对工作日）运行 `lark-bridge reminder create` 顺延复查（保留 `--mention` 主负责人与 `--cc` 抄送人），再调用 `lark-bridge silence --reason "负责人已响应，已顺延复查"` 静默。'
       : undefined
 
-  const outputStepNum = delegationDeferLine ? 4 : 3
+  const outputStepNum = deferLine ? 4 : 3
   const outputGuideline =
     item.origin.chatType === 'group'
-      ? `  ${outputStepNum}. 若需发出消息：**群聊提醒严禁无 @ 群发**，必须以 \`<at id="ou_xxx">姓名</at>\` 明确 @ 主负责人，有抄送或关注人员时通过 \`cc <at id="ou_xxx">姓名</at>\` 一并周知；正文直接说明具体事项或询问当前进展（像群内同事自然沟通，勿将系统或提醒指令中的语气要求字面写进正文${isDelegation ? '，且不武断断言“未处理”' : ''}）；未给出 \`open_id\` 时先运行 \`lark-bridge members --query <姓名>\` 按需查询本群真实 ID，禁止编造或跨应用混用；勿用 \`lark-bridge send\` 重复发送正文。`
+      ? `  ${outputStepNum}. 若需发出消息：**群聊提醒严禁无 @ 群发**，必须以 \`<at id="ou_xxx">姓名</at>\` 明确 @ 主负责人，有抄送或关注人员时通过 \`cc <at id="ou_xxx">姓名</at>\` 一并周知；正文直接说明具体事项或询问当前进展（像群内同事自然沟通，勿将系统或提醒指令中的语气要求字面写进正文，且不武断断言“未处理”）；未给出 \`open_id\` 时先运行 \`lark-bridge members --query <姓名>\` 按需查询本群真实 ID，禁止编造或跨应用混用；勿用 \`lark-bridge send\` 重复发送正文。`
       : `  ${outputStepNum}. 若需发出消息，直接输出简洁的简体中文 Markdown 正文说明事项或待确认点（勿将系统或提醒指令中的语气要求字面写进正文，勿用 \`lark-bridge send\` 重复发送正文）。`
 
   innerLines.push(
     '- 执行准则：',
     checkGuideline,
     `  2. 若事项已完成、已取消或无需干预，优先运行 \`lark-bridge silence --reason "<简短原因>"\`（或仅输出 \`${REMINDER_SILENT_SENTINEL}\`）静默归档。`,
-    ...(delegationDeferLine ? [delegationDeferLine] : []),
+    ...(deferLine ? [deferLine] : []),
     outputGuideline,
     '</reminder_trigger>',
   )

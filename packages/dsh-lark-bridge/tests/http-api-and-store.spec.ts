@@ -1077,10 +1077,10 @@ describe('LarkBridgeStore, RuntimeCatalog, CLI Auth & HTTP API', () => {
         proactive: expect.objectContaining({
           remindersEnabled: true,
           reminderCreationMode: 'silent',
-          delegationFollowupEnabled: true,
           quietHoursEnabled: true,
           quietHoursStart: '00:00',
           quietHoursEnd: '08:00',
+          skipNonWorkdays: false,
           autoCodeEnabled: true,
           branchPrefix: 'agent/',
         }),

@@ -1250,22 +1250,30 @@ describe('DreamingService dual-gate scheduling, product dataDir isolation & nati
     expect(drained.processedSessionIds).toHaveLength(22)
   })
 
-  it('skips weekends in computeNextWorkdayMorning when skipWeekends is enabled', () => {
-    // Saturday 03:00 -> Monday 09:30 when skipWeekends=true; Saturday 09:30 when false
+  it('skips weekends, statutory holidays, and honors makeup workdays in computeNextWorkdayMorning when skipNonWorkdays is enabled', () => {
+    // Saturday 03:00 -> Monday 09:30 when skipNonWorkdays=true; Saturday 09:30 when false
     const satNight = new Date(2026, 10, 28, 3, 0, 0)
     expect(computeNextWorkdayMorning(satNight, '08:00', true)).toBe('2026-11-30 09:30')
     expect(computeNextWorkdayMorning(satNight, '08:00', false)).toBe('2026-11-28 09:30')
 
-    // Friday 21:00 -> next day is Saturday -> Monday 09:30 when skipWeekends=true
+    // Friday 21:00 -> next day is Saturday -> Monday 09:30 when skipNonWorkdays=true
     const friEvening = new Date(2026, 10, 27, 21, 0, 0)
     expect(computeNextWorkdayMorning(friEvening, '08:00', true)).toBe('2026-11-30 09:30')
 
-    // Saturday daytime 10:00 (+2h = Saturday 12:00) -> Monday 09:30 when skipWeekends=true
+    // Saturday daytime 10:00 (+2h = Saturday 12:00) -> Monday 09:30 when skipNonWorkdays=true
     const satDay = new Date(2026, 10, 28, 10, 0, 0)
     expect(computeNextWorkdayMorning(satDay, '08:00', true)).toBe('2026-11-30 09:30')
 
     // Sunday 03:00 with quietHoursEnd 09:30 -> Monday 10:00
     const sunNight = new Date(2026, 10, 29, 3, 0, 0)
     expect(computeNextWorkdayMorning(sunNight, '09:30', true)).toBe('2026-11-30 10:00')
+
+    // National Day 2026-10-01 (Thu) 03:00 -> skips entire holiday to 2026-10-08 (Thu) 09:30
+    const oct1Night = new Date(2026, 9, 1, 3, 0, 0)
+    expect(computeNextWorkdayMorning(oct1Night, '08:00', true)).toBe('2026-10-08 09:30')
+
+    // Official makeup Saturday 2026-10-10 03:00 -> treated as workday, stays on 2026-10-10 09:30
+    const oct10MakeupNight = new Date(2026, 9, 10, 3, 0, 0)
+    expect(computeNextWorkdayMorning(oct10MakeupNight, '08:00', true)).toBe('2026-10-10 09:30')
   })
 })

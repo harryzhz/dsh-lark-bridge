@@ -88,32 +88,26 @@ lark-bridge message om_xxx
 lark-bridge message om_xxx --raw --download-dir ./.dsh-lark-bridge/attachments/quoted
 ```
 
-### 5. 一次性跟进提醒（`reminder`）与隔离工作树（`worktree`）
+### 5. 一次性主动跟进提醒（`reminder`）、工作日工具（`workday`）与隔离工作树（`worktree`）
 
-`reminder` 单次到期触发后自动归档，默认继承创建会话的群聊/话题或私聊路由；**群聊提醒必须至少指定一位主负责人（`--mention <open_id:负责人>`），禁止无 `@` 群发**，有需要周知的发起人或关注人时使用 `--cc <open_id:抄送人>`（可重复传参）。创建前先 `reminder list` 去重，系统硬限制单链最多续查 3 次（普通提醒总跨度 ≤ 6 小时、委派跟进 `--kind delegation` 总跨度 ≤ 24 小时）、单条指令 ≤ 2400 字（禁止用作无限小时级轮询）：
+`reminder` 单次到期触发后自动归档，默认继承创建会话的群聊/话题或私聊路由；**群聊提醒必须至少指定一位主负责人（`--mention <open_id:负责人>`），禁止无 `@` 群发**，有需要周知的发起人或关注人时使用 `--cc <open_id:抄送人>`（可重复传参）。首条提醒可按实际约定设到任意未来日期（如“下周三”）；创建前先 `reminder list` 去重，系统硬限制单链最多续查 3 次、单链顺延跨度 ≤ 14 天（从首次触发算起）、递增退避 10 / 30 / 60 分钟、单条指令 ≤ 2400 字（禁止用作无限小时级轮询）。**凡需判断某日是否为工作日、非工作日（周末/法定节假日）或调休补班，一律调用 `lark-bridge workday` 确定性工具，禁止自行推算**：
 
 ```bash
+# 确定性判断今天或指定日期是否为工作日 / 非工作日（周末、法定节假日与调休补班），并给出下一工作日
+lark-bridge workday [YYYY-MM-DD] [--next]
+
 # 查看待触发（active）或已归档（archived）提醒事项
 lark-bridge reminder list [--status active|archived|all]
 
-# 按时间点核查（群聊必填 --mention 负责人，可选 --cc 抄送关注人）
+# 按指定时间点或未来/下周日程跟进（群聊必填 --mention 负责人，可选 --cc 抄送发起/关注人）
 lark-bridge reminder create \
   --title "核查下午发版结果" \
   --at "<YYYY-MM-DD HH:mm>" \
   --mention "<open_id>:<负责人>" \
   [--cc "<open_id>:<关注人>"] \
-  --prompt '运行 lark-bridge history --limit 20 并检查部署状态：已完成或群内已同步延期则调用 lark-bridge silence --reason "已闭环" 静默；未完成则 @ 负责人同步当前部署状态并询问发布安排，cc 关注人。'
+  --prompt '同时运行 lark-bridge history --limit 20 与 lark-bridge history --thread none --limit 20 并检查部署状态：已完成或群内已同步延期则调用 lark-bridge silence --reason "已闭环" 静默；若负责人已回应但尚未给出最终结果则顺延复查并静默；未处理则 @ 负责人询问进展，cc 关注人。'
 
-# 群内 A@B 委派事项跟进（--kind delegation；无明确时间则紧急故障 600s、常规协作/CR/审批 3600s）
-lark-bridge reminder create \
-  --kind delegation \
-  --title "跟进 PR 评审与合入" \
-  --after 3600 \
-  --mention "<B_open_id>:<负责人B>" \
-  --cc "<A_open_id>:<发起人A>" \
-  --prompt '同时运行 lark-bridge history --limit 20 与 lark-bridge history --thread none --limit 20 检查进展：已闭环则调 lark-bridge silence 静默；若 B 已回应（如“收到/在看”）但尚未给出结果则顺延复查并静默；仍无进展则直接 @ B 询问当前进展或是否需要协助，并 cc A。'
-
-# 按相对秒数复查（P0 紧急止损复查需穿透免打扰时加 --urgency high）
+# 按相对秒数复查（无明确截止时间时紧急故障 600s、常规协作/CR/审批 3600s；P0 紧急止损需穿透免打扰加 --urgency high）
 lark-bridge reminder create \
   --title "复查降级恢复情况" \
   --after 1800 \
@@ -146,11 +140,12 @@ lark-bridge worktree list
 # 查看所有周期性定时任务及飞书群绑定
 lark-bridge schedule list
 
-# 创建周期性定时任务（默认继承当前会话/群聊/智能体的工作目录、运行时与通知群）
+# 创建周期性定时任务（默认继承当前会话/群聊/智能体的工作目录、运行时与通知群；可加 --skip-non-workdays 避开非工作日通知）
 lark-bridge schedule create \
   --title "每日服务巡检" \
   --weekly "1,2,3,4,5@09:30" \
   --tz Asia/Shanghai \
+  --skip-non-workdays \
   --prompt-file ./.dsh-lark-bridge/tmp/patrol-prompt.md
 
 # 修改已有定时任务的时间规则、标题、提示词、目录/预设或暂停/恢复

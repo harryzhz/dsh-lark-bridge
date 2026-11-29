@@ -21,6 +21,8 @@ import {
   expandWorkingDir,
   extractLarkContextMeta,
   extractPureUserIntent,
+  findNextWorkday,
+  isNonWorkday,
   normalizeReplyText,
   renderListenerRuleWeeklyReport,
   renderMemoryAuditReport,
@@ -200,38 +202,35 @@ function parseMinutesOfDay(hhmm: string): number | undefined {
 export function computeNextWorkdayMorning(
   now: Date,
   quietHoursEnd = '08:00',
-  skipWeekends = false,
+  skipNonWorkdays = false,
 ): string {
   const endMins = parseMinutesOfDay(quietHoursEnd) ?? 8 * 60
   const preferredMorningMins = Math.max(9 * 60 + 30, Math.min(11 * 60, endMins + 30))
   const curMins = now.getHours() * 60 + now.getMinutes()
 
-  const applyWeekendSkip = (d: Date): Date => {
-    if (!skipWeekends) return d
-    const day = d.getDay()
-    if (day === 0 || day === 6) {
-      d.setDate(d.getDate() + (day === 6 ? 2 : 1))
-      d.setHours(Math.floor(preferredMorningMins / 60), preferredMorningMins % 60, 0, 0)
-    }
-    return d
+  const applyNonWorkdaySkip = (d: Date): Date => {
+    if (!skipNonWorkdays || !isNonWorkday(d)) return d
+    const next = findNextWorkday(d)
+    next.setHours(Math.floor(preferredMorningMins / 60), preferredMorningMins % 60, 0, 0)
+    return next
   }
 
   const target = new Date(now.getTime())
   if (curMins < preferredMorningMins - 15) {
     target.setHours(Math.floor(preferredMorningMins / 60), preferredMorningMins % 60, 0, 0)
-    return formatLocalDateTime(applyWeekendSkip(target))
+    return formatLocalDateTime(applyNonWorkdaySkip(target))
   }
 
   const twoHoursLater = new Date(now.getTime() + 2 * 60 * 60_000)
   const laterMins = twoHoursLater.getHours() * 60 + twoHoursLater.getMinutes()
   if (twoHoursLater.getDate() === now.getDate() && laterMins < 20 * 60) {
     twoHoursLater.setSeconds(0, 0)
-    return formatLocalDateTime(applyWeekendSkip(twoHoursLater))
+    return formatLocalDateTime(applyNonWorkdaySkip(twoHoursLater))
   }
 
   target.setDate(target.getDate() + 1)
   target.setHours(Math.floor(preferredMorningMins / 60), preferredMorningMins % 60, 0, 0)
-  return formatLocalDateTime(applyWeekendSkip(target))
+  return formatLocalDateTime(applyNonWorkdaySkip(target))
 }
 
 interface SessionParticipant {
@@ -995,7 +994,7 @@ export class DreamingService {
           const nextMorningIso = computeNextWorkdayMorning(
             now,
             bot.experimental.proactive.quietHoursEnd,
-            bot.experimental.proactive.skipWeekends,
+            bot.experimental.proactive.skipNonWorkdays,
           )
           const proactivePrompt = composeDreamProactivePrompt({
             botId: bot.id,

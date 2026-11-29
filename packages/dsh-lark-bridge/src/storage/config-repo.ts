@@ -58,6 +58,7 @@ export function parseScheduleBinding(raw: unknown): LarkScheduleBinding {
   const notifyOn: LarkScheduleNotifyOn =
     obj.notifyOn === 'always' || obj.notifyOn === 'error_only' ? obj.notifyOn : 'non_empty'
   const sendIntermediateMessages = obj.sendIntermediateMessages === true
+  const skipNonWorkdays = obj.skipNonWorkdays === true
   return {
     scheduleId,
     enabled,
@@ -65,6 +66,7 @@ export function parseScheduleBinding(raw: unknown): LarkScheduleBinding {
     deliveryMode,
     notifyOn,
     sendIntermediateMessages,
+    ...(skipNonWorkdays ? { skipNonWorkdays: true } : {}),
   }
 }
 
@@ -451,7 +453,7 @@ export class ConfigRepo {
   listScheduleBindings(): LarkScheduleBinding[] {
     const rows = this.db
       .prepare(
-        'SELECT schedule_id, enabled, delivery_mode, notify_on, send_intermediate, targets_json FROM schedule_bindings ORDER BY rowid ASC',
+        'SELECT schedule_id, enabled, delivery_mode, notify_on, send_intermediate, skip_non_workdays, targets_json FROM schedule_bindings ORDER BY rowid ASC',
       )
       .all() as Array<{
       schedule_id: string
@@ -459,6 +461,7 @@ export class ConfigRepo {
       delivery_mode: string
       notify_on: string
       send_intermediate: number
+      skip_non_workdays: number
       targets_json: string
     }>
     return rows.map((row) => this.hydrateScheduleBinding(row))
@@ -467,7 +470,7 @@ export class ConfigRepo {
   getScheduleBinding(scheduleId: string): LarkScheduleBinding | undefined {
     const row = this.db
       .prepare(
-        'SELECT schedule_id, enabled, delivery_mode, notify_on, send_intermediate, targets_json FROM schedule_bindings WHERE schedule_id = ?',
+        'SELECT schedule_id, enabled, delivery_mode, notify_on, send_intermediate, skip_non_workdays, targets_json FROM schedule_bindings WHERE schedule_id = ?',
       )
       .get(scheduleId) as
       | {
@@ -476,6 +479,7 @@ export class ConfigRepo {
           delivery_mode: string
           notify_on: string
           send_intermediate: number
+          skip_non_workdays: number
           targets_json: string
         }
       | undefined
@@ -486,13 +490,14 @@ export class ConfigRepo {
     const normalized = parseScheduleBinding(raw)
     this.db
       .prepare(
-        `INSERT INTO schedule_bindings (schedule_id, enabled, delivery_mode, notify_on, send_intermediate, targets_json, updated_at_ms)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO schedule_bindings (schedule_id, enabled, delivery_mode, notify_on, send_intermediate, skip_non_workdays, targets_json, updated_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(schedule_id) DO UPDATE SET
            enabled = excluded.enabled,
            delivery_mode = excluded.delivery_mode,
            notify_on = excluded.notify_on,
            send_intermediate = excluded.send_intermediate,
+           skip_non_workdays = excluded.skip_non_workdays,
            targets_json = excluded.targets_json,
            updated_at_ms = excluded.updated_at_ms`,
       )
@@ -502,6 +507,7 @@ export class ConfigRepo {
         normalized.deliveryMode,
         normalized.notifyOn,
         normalized.sendIntermediateMessages ? 1 : 0,
+        normalized.skipNonWorkdays ? 1 : 0,
         JSON.stringify(normalized.targets),
         Date.now(),
       )
@@ -619,6 +625,7 @@ export class ConfigRepo {
     delivery_mode: string
     notify_on: string
     send_intermediate: number
+    skip_non_workdays?: number
     targets_json: string
   }): LarkScheduleBinding {
     let targets: LarkScheduleTarget[] = []
@@ -638,6 +645,7 @@ export class ConfigRepo {
           ? row.notify_on
           : 'non_empty',
       sendIntermediateMessages: row.send_intermediate === 1,
+      ...(row.skip_non_workdays === 1 ? { skipNonWorkdays: true } : {}),
     }
   }
 }

@@ -11,13 +11,11 @@ import {
 } from '@deepseek-ai/dsh-session'
 import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
 import {
-  MAX_DELEGATION_CHAIN_WINDOW_MS,
   MAX_REMINDER_CHAIN_DEPTH,
   MAX_REMINDER_CHAIN_WINDOW_MS,
   MAX_REMINDER_PROMPT_CHARS,
   MAX_REMINDER_RESTART_RETRIES,
   MIN_CHAINED_REMINDER_BACKOFF_SECONDS,
-  MIN_DELEGATION_CHAIN_BACKOFF_SECONDS,
   RESTART_RETRY_DELAY_MS,
   STALE_REMINDER_RETRY_WINDOW_MS,
   applyQuietHoursDeferral,
@@ -434,7 +432,7 @@ export class ProactiveReminderService {
       dreamingTracker && !bot.experimental.proactive.quietHoursEnabled
         ? {
             ...DREAMING_FALLBACK_QUIET_HOURS,
-            skipWeekends: bot.experimental.proactive.skipWeekends,
+            skipNonWorkdays: bot.experimental.proactive.skipNonWorkdays,
           }
         : bot.experimental.proactive
     const quietAdjusted = applyQuietHoursDeferral(
@@ -450,9 +448,8 @@ export class ProactiveReminderService {
       rawScheduledAt,
       scheduledAt,
       nowMs,
-      ...(input.kind ? { requestedKind: input.kind } : {}),
     })
-    const { chainMeta, parent, effectiveKind } = chainInfo
+    const { chainMeta, parent } = chainInfo
 
     const rawMentions =
       input.mentions && input.mentions.length > 0 ? input.mentions : parent?.mentions
@@ -497,7 +494,6 @@ export class ProactiveReminderService {
 
     let item: LarkReminderItem = this.host.store.upsertReminder({
       id,
-      ...(effectiveKind === 'delegation' ? { kind: 'delegation' as const } : {}),
       title,
       prompt,
       ...(input.reason?.trim() ? { reason: input.reason.trim() } : {}),
@@ -548,10 +544,11 @@ export class ProactiveReminderService {
     }
 
     const deferLabel =
-      quietAdjusted.deferredReason === 'weekend'
-        ? '避开周末顺延自'
-        : quietAdjusted.deferredReason === 'quiet_hours_and_weekend'
-          ? '命中免打扰与避开周末顺延自'
+      quietAdjusted.deferredReason === 'non_workday' || quietAdjusted.deferredReason === 'weekend'
+        ? '避开非工作日顺延自'
+        : quietAdjusted.deferredReason === 'quiet_hours_and_non_workday' ||
+            quietAdjusted.deferredReason === 'quiet_hours_and_weekend'
+          ? '命中免打扰与非工作日顺延自'
           : '命中夜间免打扰顺延自'
     const deferSuffix = quietAdjusted.deferredFrom
       ? `，${deferLabel} ${formatFriendlyLocalTime(quietAdjusted.deferredFrom)}`
@@ -1174,10 +1171,8 @@ export class ProactiveReminderService {
     readonly rawScheduledAt: string
     readonly scheduledAt: string
     readonly nowMs: number
-    readonly requestedKind?: LarkReminderKind
   }): {
     readonly parent?: LarkReminderItem
-    readonly effectiveKind: LarkReminderKind
     readonly chainMeta?: {
       readonly rootReminderId: string
       readonly parentReminderId: string
@@ -1185,7 +1180,7 @@ export class ProactiveReminderService {
       readonly chainStartedAtMs: number
     }
   } {
-    const { sourceSessionId, origin, rawScheduledAt, scheduledAt, nowMs, requestedKind } = input
+    const { sourceSessionId, origin, rawScheduledAt, scheduledAt, nowMs } = input
     let parent: LarkReminderItem | undefined
     if (sourceSessionId) {
       const activeId = this.activeReminderSessions.get(sourceSessionId)?.reminderId
@@ -1193,9 +1188,6 @@ export class ProactiveReminderService {
         ? this.host.store.getReminder(activeId)
         : this.host.store.listReminders('all').find((r) => r.lastSessionId === sourceSessionId)
     }
-
-    const effectiveKind: LarkReminderKind =
-      requestedKind === 'delegation' || parent?.kind === 'delegation' ? 'delegation' : 'general'
 
     let chainMeta:
       | {
@@ -1209,7 +1201,14 @@ export class ProactiveReminderService {
     if (parent) {
       const nextDepth = (parent.chainDepth ?? 0) + 1
       const rootReminderId = parent.rootReminderId ?? parent.id
-      const chainStartedAtMs = parent.chainStartedAtMs ?? parent.createdAtMs
+      // Anchor chain window at first trigger time (not early creation time) so reminders
+      // scheduled days/weeks ahead (e.g. "next week") can still be deferred once they fire.
+      const parentScheduledMs = Date.parse(parent.scheduledAt)
+      const chainStartedAtMs =
+        parent.chainStartedAtMs ??
+        (Number.isFinite(parentScheduledMs)
+          ? Math.max(parent.createdAtMs, parentScheduledMs)
+          : parent.createdAtMs)
 
       if (nextDepth > MAX_REMINDER_CHAIN_DEPTH) {
         throw new Error(
@@ -1217,23 +1216,19 @@ export class ProactiveReminderService {
         )
       }
 
-      const maxWindowMs =
-        effectiveKind === 'delegation' ? MAX_DELEGATION_CHAIN_WINDOW_MS : MAX_REMINDER_CHAIN_WINDOW_MS
+      const maxWindowMs = MAX_REMINDER_CHAIN_WINDOW_MS
       const rawScheduledMs = Date.parse(rawScheduledAt)
       const scheduledMs = Date.parse(scheduledAt)
       if (rawScheduledMs - chainStartedAtMs > maxWindowMs) {
-        const hours = Math.round(maxWindowMs / 3_600_000)
+        const days = Math.round(maxWindowMs / (24 * 3_600_000))
         throw new Error(
-          `该提醒链已超过最长自动续查窗口（${hours} 小时），禁止继续自动续查；请直接向负责人同步现状并由人工决定后续动作`,
+          `该提醒链已超过最长自动续查窗口（${days} 天），禁止继续自动续查；请直接向负责人同步现状并由人工决定后续动作`,
         )
       }
 
-      const backoffSchedule =
-        effectiveKind === 'delegation'
-          ? MIN_DELEGATION_CHAIN_BACKOFF_SECONDS
-          : MIN_CHAINED_REMINDER_BACKOFF_SECONDS
+      const backoffSchedule = MIN_CHAINED_REMINDER_BACKOFF_SECONDS
       const minBackoffSec =
-        backoffSchedule[Math.min(nextDepth - 1, backoffSchedule.length - 1)] ?? 1800
+        backoffSchedule[Math.min(nextDepth - 1, backoffSchedule.length - 1)] ?? 600
       if (scheduledMs - nowMs < minBackoffSec * 1000 - 5_000) {
         const minMins = Math.round(minBackoffSec / 60)
         throw new Error(
@@ -1269,7 +1264,6 @@ export class ProactiveReminderService {
 
     return {
       ...(parent ? { parent } : {}),
-      effectiveKind,
       ...(chainMeta ? { chainMeta } : {}),
     }
   }

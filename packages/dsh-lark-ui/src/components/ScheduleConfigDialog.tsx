@@ -37,6 +37,7 @@ export function ScheduleConfigDialog({
     deliveryMode: 'chat',
     notifyOn: 'non_empty',
     sendIntermediateMessages: false,
+    skipNonWorkdays: false,
   })
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -49,6 +50,7 @@ export function ScheduleConfigDialog({
       deliveryMode: target.binding.deliveryMode,
       notifyOn: target.binding.notifyOn,
       sendIntermediateMessages: Boolean(target.binding.sendIntermediateMessages),
+      skipNonWorkdays: Boolean(target.binding.skipNonWorkdays),
     })
     setError('')
   }, [target])
@@ -186,6 +188,19 @@ export function ScheduleConfigDialog({
                 checked={Boolean(draft.sendIntermediateMessages)}
                 onChange={(sendIntermediateMessages) =>
                   setDraft((prev) => (prev ? { ...prev, sendIntermediateMessages } : prev))
+                }
+              />
+            </SettingRow>
+
+            <SettingRow
+              title="非工作日免打扰"
+              desc="周末或法定节假日不推送飞书通知（调休补班按工作日处理）"
+            >
+              <Switch
+                label="非工作日免打扰"
+                checked={Boolean(draft.skipNonWorkdays)}
+                onChange={(skipNonWorkdays) =>
+                  setDraft((prev) => (prev ? { ...prev, skipNonWorkdays } : prev))
                 }
               />
             </SettingRow>

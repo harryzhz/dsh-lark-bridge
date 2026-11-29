@@ -876,7 +876,6 @@ describe('decideLarkRouting, <user_message> format, memberOverrides & title inte
         }),
         proactive: expect.objectContaining({
           remindersEnabled: true,
-          delegationFollowupEnabled: true,
           autoCodeEnabled: true,
         }),
       }),
@@ -932,11 +931,10 @@ describe('decideLarkRouting, <user_message> format, memberOverrides & title inte
     expect(defaultBot.experimental.proactive).toEqual({
       remindersEnabled: false,
       reminderCreationMode: 'silent',
-      delegationFollowupEnabled: false,
       quietHoursEnabled: true,
       quietHoursStart: '00:00',
       quietHoursEnd: '08:00',
-      skipWeekends: false,
+      skipNonWorkdays: false,
       autoCodeEnabled: false,
       branchPrefix: 'agent/',
     })
@@ -1021,7 +1019,7 @@ describe('decideLarkRouting, <user_message> format, memberOverrides & title inte
     })
     expect(proactiveReminder).toContain('<proactive reminders="confirm" auto_code="on">')
     expect(proactiveReminder).not.toContain('lark_proactive')
-    expect(proactiveReminder).toContain('变更止损复查')
+    expect(proactiveReminder).toContain('发版/止损/待审')
     expect(proactiveReminder).toContain('建后发确认卡待确认')
     expect(proactiveReminder).not.toContain('--urgency high')
     expect(proactiveReminder).toContain(`${workDir}/.worktrees/`)
@@ -1047,7 +1045,7 @@ describe('decideLarkRouting, <user_message> format, memberOverrides & title inte
     expect(quietHoursReminder).toContain('--urgency high')
     expect(quietHoursReminder).not.toContain('lark-bridge worktree')
 
-    const skipWeekendsAndQuietReminder = composeProactiveSessionReminder({
+    const skipNonWorkdaysAndQuietReminder = composeProactiveSessionReminder({
       botId: bot.id,
       workingDir: workDir,
       config: {
@@ -1056,37 +1054,38 @@ describe('decideLarkRouting, <user_message> format, memberOverrides & title inte
         quietHoursEnabled: true,
         quietHoursStart: '00:00',
         quietHoursEnd: '08:00',
-        skipWeekends: true,
+        skipNonWorkdays: true,
         autoCodeEnabled: false,
       },
     })
-    expect(skipWeekendsAndQuietReminder).toContain('免打扰 00:00–08:00 且避开周末')
-    expect(skipWeekendsAndQuietReminder).toContain('--urgency high')
+    expect(skipNonWorkdaysAndQuietReminder).toContain('夜间免打扰 00:00–08:00 且避开非工作日')
+    expect(skipNonWorkdaysAndQuietReminder).toContain('lark-bridge workday')
+    expect(skipNonWorkdaysAndQuietReminder).toContain('--urgency high')
 
-    const skipWeekendsOnlyReminder = composeProactiveSessionReminder({
+    const skipNonWorkdaysOnlyReminder = composeProactiveSessionReminder({
       botId: bot.id,
       workingDir: workDir,
       config: {
         ...bot.experimental.proactive,
         reminderCreationMode: 'silent',
         quietHoursEnabled: false,
-        skipWeekends: true,
+        skipNonWorkdays: true,
         autoCodeEnabled: false,
       },
     })
-    expect(skipWeekendsOnlyReminder).toContain('避开周末（普通顺延至周一')
-    expect(skipWeekendsOnlyReminder).toContain('--urgency high')
+    expect(skipNonWorkdaysOnlyReminder).toContain('避开非工作日（周末及法定节假日顺延至下一工作日')
+    expect(skipNonWorkdaysOnlyReminder).toContain('--urgency high')
 
-    // Weekend deferral unit matrix (2026-11-27 Fri, 11-28 Sat, 11-29 Sun, 11-30 Mon)
+    // Non-workday deferral unit matrix (weekends, statutory holidays, makeup workdays)
     const satDayIso = new Date(2026, 10, 28, 14, 30, 0).toISOString()
     const satDeferWithQuiet = applyQuietHoursDeferral(satDayIso, {
       quietHoursEnabled: true,
       quietHoursStart: '00:00',
       quietHoursEnd: '08:00',
-      skipWeekends: true,
+      skipNonWorkdays: true,
     })
     expect(satDeferWithQuiet.deferredFrom).toBe(satDayIso)
-    expect(satDeferWithQuiet.deferredReason).toBe('weekend')
+    expect(satDeferWithQuiet.deferredReason).toBe('non_workday')
     const satDeferDate = new Date(satDeferWithQuiet.scheduledAt)
     expect(satDeferDate.getDay()).toBe(1)
     expect(satDeferDate.getDate()).toBe(30)
@@ -1094,29 +1093,54 @@ describe('decideLarkRouting, <user_message> format, memberOverrides & title inte
     expect(satDeferDate.getMinutes()).toBe(0)
 
     const sunDayIso = new Date(2026, 10, 29, 10, 15, 0).toISOString()
-    const sunDeferWeekendOnly = applyQuietHoursDeferral(sunDayIso, {
+    const sunDeferNonWorkdayOnly = applyQuietHoursDeferral(sunDayIso, {
       quietHoursEnabled: false,
       quietHoursStart: '00:00',
       quietHoursEnd: '08:00',
-      skipWeekends: true,
+      skipNonWorkdays: true,
     })
-    expect(sunDeferWeekendOnly.deferredFrom).toBe(sunDayIso)
-    expect(sunDeferWeekendOnly.deferredReason).toBe('weekend')
-    const sunDeferDate = new Date(sunDeferWeekendOnly.scheduledAt)
+    expect(sunDeferNonWorkdayOnly.deferredFrom).toBe(sunDayIso)
+    expect(sunDeferNonWorkdayOnly.deferredReason).toBe('non_workday')
+    const sunDeferDate = new Date(sunDeferNonWorkdayOnly.scheduledAt)
     expect(sunDeferDate.getDay()).toBe(1)
     expect(sunDeferDate.getDate()).toBe(30)
     expect(sunDeferDate.getHours()).toBe(9)
     expect(sunDeferDate.getMinutes()).toBe(0)
+
+    // Statutory holiday (2026-10-01 Thu National Day) skips full break to 2026-10-08 Thu 08:00
+    const oct1Iso = new Date(2026, 9, 1, 14, 0, 0).toISOString()
+    const oct1Defer = applyQuietHoursDeferral(oct1Iso, {
+      quietHoursEnabled: true,
+      quietHoursStart: '00:00',
+      quietHoursEnd: '08:00',
+      skipNonWorkdays: true,
+    })
+    expect(oct1Defer.deferredReason).toBe('non_workday')
+    const oct1Date = new Date(oct1Defer.scheduledAt)
+    expect(oct1Date.getMonth()).toBe(9)
+    expect(oct1Date.getDate()).toBe(8)
+    expect(oct1Date.getHours()).toBe(8)
+
+    // Official weekend makeup workday (2026-10-10 Sat) is treated as a workday and NOT deferred
+    const oct10MakeupIso = new Date(2026, 9, 10, 14, 0, 0).toISOString()
+    const oct10Defer = applyQuietHoursDeferral(oct10MakeupIso, {
+      quietHoursEnabled: true,
+      quietHoursStart: '00:00',
+      quietHoursEnd: '08:00',
+      skipNonWorkdays: true,
+    })
+    expect(oct10Defer.scheduledAt).toBe(oct10MakeupIso)
+    expect(oct10Defer.deferredFrom).toBeUndefined()
 
     const friNightIso = new Date(2026, 10, 27, 23, 30, 0).toISOString()
     const friNightDefer = applyQuietHoursDeferral(friNightIso, {
       quietHoursEnabled: true,
       quietHoursStart: '23:00',
       quietHoursEnd: '09:00',
-      skipWeekends: true,
+      skipNonWorkdays: true,
     })
     expect(friNightDefer.deferredFrom).toBe(friNightIso)
-    expect(friNightDefer.deferredReason).toBe('quiet_hours_and_weekend')
+    expect(friNightDefer.deferredReason).toBe('quiet_hours_and_non_workday')
     const friDeferDate = new Date(friNightDefer.scheduledAt)
     expect(friDeferDate.getDay()).toBe(1)
     expect(friDeferDate.getDate()).toBe(30)
@@ -1128,9 +1152,9 @@ describe('decideLarkRouting, <user_message> format, memberOverrides & title inte
       quietHoursEnabled: true,
       quietHoursStart: '00:00',
       quietHoursEnd: '08:00',
-      skipWeekends: true,
+      skipNonWorkdays: true,
     })
-    expect(satEarlyDefer.deferredReason).toBe('quiet_hours_and_weekend')
+    expect(satEarlyDefer.deferredReason).toBe('quiet_hours_and_non_workday')
     expect(new Date(satEarlyDefer.scheduledAt).getDay()).toBe(1)
     expect(new Date(satEarlyDefer.scheduledAt).getHours()).toBe(8)
 
@@ -1139,16 +1163,16 @@ describe('decideLarkRouting, <user_message> format, memberOverrides & title inte
       quietHoursEnabled: true,
       quietHoursStart: '23:00',
       quietHoursEnd: '09:00',
-      skipWeekends: true,
+      skipNonWorkdays: true,
     })
     expect(sunNightDefer.deferredReason).toBe('quiet_hours')
     expect(new Date(sunNightDefer.scheduledAt).getDay()).toBe(1)
     expect(new Date(sunNightDefer.scheduledAt).getHours()).toBe(9)
 
-    // High urgency bypasses weekend deferral; disabled skipWeekends leaves Saturday untouched
+    // High urgency bypasses non-workday deferral; disabled skipNonWorkdays leaves Saturday untouched
     const satHigh = applyQuietHoursDeferral(
       satDayIso,
-      { quietHoursEnabled: true, quietHoursStart: '00:00', quietHoursEnd: '08:00', skipWeekends: true },
+      { quietHoursEnabled: true, quietHoursStart: '00:00', quietHoursEnd: '08:00', skipNonWorkdays: true },
       'high',
     )
     expect(satHigh.scheduledAt).toBe(satDayIso)
@@ -1158,7 +1182,7 @@ describe('decideLarkRouting, <user_message> format, memberOverrides & title inte
       quietHoursEnabled: true,
       quietHoursStart: '00:00',
       quietHoursEnd: '08:00',
-      skipWeekends: false,
+      skipNonWorkdays: false,
     })
     expect(satSkipOff.scheduledAt).toBe(satDayIso)
     expect(satSkipOff.deferredFrom).toBeUndefined()
@@ -1168,7 +1192,7 @@ describe('decideLarkRouting, <user_message> format, memberOverrides & title inte
       quietHoursEnabled: true,
       quietHoursStart: '00:00',
       quietHoursEnd: '08:00',
-      skipWeekends: true,
+      skipNonWorkdays: true,
     })
     expect(wedSkipOn.scheduledAt).toBe(wedDayIso)
     expect(wedSkipOn.deferredFrom).toBeUndefined()
@@ -1273,49 +1297,49 @@ describe('decideLarkRouting, <user_message> format, memberOverrides & title inte
     expect(noticeCardStr).toContain('lark_reminder_cancel')
     expect(noticeCardStr).toContain('Alex Chen')
 
-    // Delegation reminder prompt, proactive directive & mention/cc delivery formatting
-    const delegationProactive = composeProactiveSessionReminder({
+    // Unified proactive reminder prompt & mention/cc delivery formatting (no separate delegation branch)
+    const unifiedProactive = composeProactiveSessionReminder({
       botId: bot.id,
       workingDir: workDir,
       config: {
         ...bot.experimental.proactive,
         remindersEnabled: true,
-        delegationFollowupEnabled: true,
         quietHoursEnabled: true,
         quietHoursStart: '00:00',
         quietHoursEnd: '08:00',
       },
     })
-    expect(delegationProactive).toContain('delegation="on"')
-    expect(delegationProactive).toContain('--kind delegation')
-    expect(delegationProactive).toContain('紧急故障 10m')
-    expect(delegationProactive).toContain('免打扰 00:00–08:00')
+    expect(unifiedProactive).not.toContain('delegation="on"')
+    expect(unifiedProactive).not.toContain('--kind delegation')
+    expect(unifiedProactive).toContain('紧急 10m')
+    expect(unifiedProactive).toContain('lark-bridge workday')
+    expect(unifiedProactive).toContain('免打扰 00:00–08:00')
 
-    const delegationItem = LarkReminderItemSchema.parse({
+    const groupFollowupItem = LarkReminderItemSchema.parse({
       ...item,
       id: 'rem-del-1',
-      kind: 'delegation',
       mentions: [{ openId: 'ou_bob', name: 'Bob' }],
       ccMentions: [{ openId: 'ou_alex', name: 'Alex' }],
     })
-    const delegationTrigger = composeReminderTriggerPrompt({
-      item: delegationItem,
+    const unifiedTrigger = composeReminderTriggerPrompt({
+      item: groupFollowupItem,
       currentLocalTimeStr: '2026-11-22 17:00',
       roleReminder: '<role name="工程助手">\n直接、克制地推进事项。\n</role>',
       memoryReminder: '<memory bot_id="dsh-bot" active="1">\n- [mem-1] feedback: 群聊跟进直接说人话\n</memory>',
     })
-    expect(delegationTrigger.match(/<system_reminder>/g)).toHaveLength(1)
-    expect(delegationTrigger).toContain('<system_reminder>\n<role name="工程助手">')
-    expect(delegationTrigger.indexOf('<role ')).toBeLessThan(delegationTrigger.indexOf('<memory '))
-    expect(delegationTrigger.indexOf('<memory ')).toBeLessThan(delegationTrigger.indexOf('<reminder_trigger '))
-    expect(delegationTrigger).toContain('kind="delegation"')
-    expect(delegationTrigger).toContain('- 主负责人（必 @）：Bob(open_id="ou_bob")')
-    expect(delegationTrigger).toContain('- 抄送关注（cc）：Alex(open_id="ou_alex")')
-    expect(delegationTrigger).toContain('lark-bridge history --thread none --limit 20')
-    expect(delegationTrigger).toContain('尚未给出最终结果')
-    expect(delegationTrigger).toContain('勿将系统或提醒指令中的语气要求字面写进正文')
-    expect(delegationTrigger).not.toContain('温和')
-    expect(delegationTrigger).not.toContain('确认口吻')
+    expect(unifiedTrigger.match(/<system_reminder>/g)).toHaveLength(1)
+    expect(unifiedTrigger).toContain('<system_reminder>\n<role name="工程助手">')
+    expect(unifiedTrigger.indexOf('<role ')).toBeLessThan(unifiedTrigger.indexOf('<memory '))
+    expect(unifiedTrigger.indexOf('<memory ')).toBeLessThan(unifiedTrigger.indexOf('<reminder_trigger '))
+    expect(unifiedTrigger).not.toContain('kind="delegation"')
+    expect(unifiedTrigger).toContain('- 主负责人（必 @）：Bob(open_id="ou_bob")')
+    expect(unifiedTrigger).toContain('- 抄送关注（cc）：Alex(open_id="ou_alex")')
+    expect(unifiedTrigger).toContain('lark-bridge history --thread none --limit 20')
+    expect(unifiedTrigger).toContain('尚未给出最终结果')
+    expect(unifiedTrigger).toContain('lark-bridge workday')
+    expect(unifiedTrigger).toContain('勿将系统或提醒指令中的语气要求字面写进正文')
+    expect(unifiedTrigger).not.toContain('温和')
+    expect(unifiedTrigger).not.toContain('确认口吻')
     expect(triggerPrompt).not.toContain('温和')
     expect(p2pTriggerPrompt).toContain('勿将系统或提醒指令中的语气要求字面写进正文')
     expect(hasInjectedPromptMarkup('<memory bot_id="dsh-bot" active="1">')).toBe(true)
@@ -1353,27 +1377,18 @@ describe('decideLarkRouting, <user_message> format, memberOverrides & title inte
     ).toBe('私聊提醒内容')
   })
 
-  it('routes A @ B peer delegation messages silently when bot delegationFollowupEnabled is on, without affecting disabled/self/all/bare mentions', () => {
+  it('does not implicitly observe unmentioned A @ B messages when no group listener matches, and cleanly migrates legacy skipWeekends config', () => {
     const bot = createBot({
       experimental: {
         dreaming: { enabled: false },
         proactive: {
           remindersEnabled: true,
-          delegationFollowupEnabled: true,
           reminderCreationMode: 'silent',
+          skipWeekends: true,
         },
       },
     })
-    const offBot = createBot({
-      experimental: {
-        dreaming: { enabled: false },
-        proactive: {
-          remindersEnabled: true,
-          delegationFollowupEnabled: false,
-          reminderCreationMode: 'silent',
-        },
-      },
-    })
+    expect(bot.experimental.proactive.skipNonWorkdays).toBe(true)
 
     const peerDelegationMsg = createMessage({
       messageId: 'om_del_1',
@@ -1382,48 +1397,12 @@ describe('decideLarkRouting, <user_message> format, memberOverrides & title inte
       mentions: [{ key: '@_user_1', openId: 'ou_bob', name: 'Bob' }],
     })
 
-    // Disabled bot ignores peer mentions when no group listener is configured
+    // Without a matching group listener, unmentioned A @ B is ignored (no implicit global observer)
     expect(
-      decideLarkRouting(offBot, peerDelegationMsg, { hasActiveSessionForRoute: () => false }),
+      decideLarkRouting(bot, peerDelegationMsg, { hasActiveSessionForRoute: () => false }),
     ).toEqual({ action: 'ignore', reason: 'no_matching_rule' })
 
-    // Enabled bot routes A @ B to Branch 6 silent-only delegation observer (no reaction, no chat reply)
-    const d1 = decideLarkRouting(bot, peerDelegationMsg, { hasActiveSessionForRoute: () => false })
-    expect(d1.action).toBe('agent')
-    if (d1.action === 'agent') {
-      expect(d1.trigger).toBe('listener')
-      expect(d1.sessionMode).toBe('per_message')
-      expect(d1.replyMode).toBe('new-topic')
-      expect(d1.silentOnly).toBe(true)
-      expect(d1.delegationFollowup).toBe(true)
-      expect(d1.receivedReactionEmoji).toBeUndefined()
-      expect(d1.listenerName).toBe('委派事项跟进')
-      expect(d1.promptText).toContain('<delegation_followup mode="silent_only"')
-    }
-
-    // Self-mention, @all, bare @B without text, and bot sender do NOT trigger Branch 6
-    const selfMsg = createMessage({
-      senderOpenId: 'ou_alex',
-      text: '@_user_1 记个笔记',
-      mentions: [{ key: '@_user_1', openId: 'ou_alex', name: 'Alex' }],
-    })
-    expect(decideLarkRouting(bot, selfMsg, { hasActiveSessionForRoute: () => false }).action).toBe('ignore')
-
-    const allMsg = createMessage({
-      senderOpenId: 'ou_alex',
-      text: '@_all 大家下午三点开会',
-      mentions: [{ key: '@_all', openId: 'all', name: '所有人' }],
-    })
-    expect(decideLarkRouting(bot, allMsg, { hasActiveSessionForRoute: () => false }).action).toBe('ignore')
-
-    const bareMsg = createMessage({
-      senderOpenId: 'ou_alex',
-      text: '@_user_1',
-      mentions: [{ key: '@_user_1', openId: 'ou_bob', name: 'Bob' }],
-    })
-    expect(decideLarkRouting(bot, bareMsg, { hasActiveSessionForRoute: () => false }).action).toBe('ignore')
-
-    // Group with top_level listener: reply-level A @ B misses listener -> cleanly falls through to Branch 6!
+    // Group with matched listener routes normally via listener without injecting duplicate <delegation_followup>
     const topLevelGroup = LarkGroupConfigSchema.parse({
       key: `${bot.id}:oc_team_dev`,
       botId: bot.id,
@@ -1436,35 +1415,14 @@ describe('decideLarkRouting, <user_message> format, memberOverrides & title inte
         scope: 'top_level',
       },
     })
-    const replyDelegationMsg = createMessage({
-      messageId: 'om_del_reply',
-      rootId: 'om_alert_root',
-      parentId: 'om_alert_root',
-      senderOpenId: 'ou_alex',
-      text: '@_user_1 这个限流告警麻烦看下',
-      mentions: [{ key: '@_user_1', openId: 'ou_bob', name: 'Bob' }],
-    })
-    const dReply = decideLarkRouting(bot, replyDelegationMsg, {
-      groupConfig: topLevelGroup,
-      hasActiveSessionForRoute: () => false,
-    })
-    expect(dReply.action).toBe('agent')
-    if (dReply.action === 'agent') {
-      expect(dReply.silentOnly).toBe(true)
-      expect(dReply.delegationFollowup).toBe(true)
-      expect(dReply.promptText).toContain('<delegation_followup mode="silent_only"')
-    }
-
-    // Group with matched listener: appends assist delegation guidance without forcing silentOnly
     const dMatchedListener = decideLarkRouting(bot, peerDelegationMsg, {
       groupConfig: topLevelGroup,
       hasActiveSessionForRoute: () => false,
     })
     expect(dMatchedListener.action).toBe('agent')
     if (dMatchedListener.action === 'agent') {
-      expect(dMatchedListener.silentOnly).toBeUndefined()
-      expect(dMatchedListener.delegationFollowup).toBe(true)
-      expect(dMatchedListener.promptText).toContain('<delegation_followup mode="assist"')
+      expect(dMatchedListener.trigger).toBe('listener')
+      expect(dMatchedListener.promptText).not.toContain('<delegation_followup')
     }
   })
 
@@ -2579,24 +2537,21 @@ describe('decideLarkRouting, <user_message> format, memberOverrides & title inte
       ),
     ).toMatchObject({ action: 'agent', trigger: 'active-thread' })
 
-    // 6. Bot-level proactive delegation follow-up still catches A @ B when listener excludes @peer
-    const delegationBot = createBot({
+    // 6. When listener excludes @peer, unified proactive reminders respect the listener filter cleanly
+    const remindersBot = createBot({
       experimental: {
         proactive: {
           remindersEnabled: true,
-          delegationFollowupEnabled: true,
         },
       },
     })
-    const delegationDecision = decideLarkRouting(delegationBot, peerMentionMsg, {
+    const filteredDecision = decideLarkRouting(remindersBot, peerMentionMsg, {
       groupConfig: excludePeerGroup,
       hasActiveSessionForRoute: () => false,
     })
-    expect(delegationDecision).toMatchObject({
-      action: 'agent',
-      trigger: 'listener',
-      silentOnly: true,
-      delegationFollowup: true,
+    expect(filteredDecision).toEqual({
+      action: 'ignore',
+      reason: 'listener_peer_mention_excluded',
     })
   })
 })

@@ -1265,5 +1265,135 @@ describe('ScheduleNotifier, <system_reminder><schedule> injection & /api/lark-br
     expect(textMulti).toContain('健康检查命令为 lark-bridge doctor')
     expect(textMulti).not.toContain('值班群专属升级联系人')
     expect(textMulti).not.toContain('协作群专属周报口径')
+    expect(text1).toContain('is_workday=')
+    expect(text1).toContain('lark-bridge workday')
+  })
+
+  it('silently skips Feishu delivery on non-workdays (statutory holiday & weekend) and delivers normally on makeup workdays when skipNonWorkdays is enabled', async () => {
+    const dir = makeTempDir()
+    const store = new LarkBridgeStore(dir)
+    store.upsertBot({
+      id: 'sched-wd-bot',
+      name: 'WorkdaySchedBot',
+      enabled: true,
+      larkAppId: 'cli_sched_wd',
+      larkAppSecret: 'sec_sched_wd',
+      defaultWorkingDir: dir,
+    })
+    store.upsertGroup({
+      botId: 'sched-wd-bot',
+      chatId: 'oc_sched_wd',
+      chatName: '工作日晨报群',
+      enabled: true,
+    })
+    store.upsertScheduleBinding({
+      scheduleId: 'sched-wd-1',
+      enabled: true,
+      targets: [{ botId: 'sched-wd-bot', chatId: 'oc_sched_wd' }],
+      deliveryMode: 'chat',
+      notifyOn: 'non_empty',
+      skipNonWorkdays: true,
+    })
+
+    const sendScheduleMessage = vi.fn().mockResolvedValue(undefined)
+    const archiveSession = vi.fn().mockResolvedValue(true)
+    const listeners: Array<(session: Session, event: unknown) => void> = []
+    const entry: ScheduleEntryLike = {
+      id: 'sched-wd-1',
+      kind: 'daily',
+      title: '每日工作日晨报',
+      prompt: '生成今日研发晨报',
+      status: 'active',
+      scheduledAt: '2026-10-01T01:30:00.000Z',
+      time: '09:30:00',
+      target: { kind: 'new', create: { cwd: dir } },
+      involvedSessionIds: [],
+      lastDelivery: {
+        scheduledAt: '2026-10-01T01:30:00.000Z',
+        deliveredAt: '2026-10-01T01:30:01.000Z',
+        messageId: 'msg-sched-wd',
+        targetSessionId: 'sess-sched-wd',
+      },
+    }
+    const hostService: HostScheduleService = {
+      catalog: async () => [entry],
+      view: async () => entry,
+      run: async () => entry,
+    }
+    const fakeCtx = {
+      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      sessions: { get: () => undefined },
+      on: (ev: string, cb: (session: Session, event: unknown) => void) => {
+        if (ev === 'session/event') listeners.push(cb)
+        return () => {}
+      },
+      get: (name: string) => (name === 'schedule' ? hostService : undefined),
+    } as unknown as Context
+
+    const notifier = new ScheduleNotifier({
+      ctx: fakeCtx,
+      store,
+      workspaces: {
+        attachSession: vi.fn().mockResolvedValue(undefined),
+        archiveSession,
+      } as unknown as WorkspaceGrouping,
+      sendScheduleMessage,
+    })
+    notifier.start()
+
+    const emitScheduleTurn = async (sessionId: string, msgId: string) => {
+      ;(entry as { lastDelivery: unknown }).lastDelivery = {
+        scheduledAt: new Date().toISOString(),
+        deliveredAt: new Date().toISOString(),
+        messageId: msgId,
+        targetSessionId: sessionId,
+      }
+      const fakeSession = {
+        id: sessionId,
+        header: { cwd: dir },
+        snapshotEvents: () => [],
+      } as unknown as Session
+      for (const cb of listeners) {
+        cb(fakeSession, { type: 'turn/start', data: { turn: 1 } })
+        cb(fakeSession, {
+          type: 'user/message',
+          data: { id: msgId, source: { kind: 'schedule' } },
+        })
+        cb(fakeSession, {
+          type: 'assistant/message',
+          data: {
+            turn: 1,
+            message: { content: [{ type: 'text', text: '今日晨报：系统稳定运行。' }] },
+          },
+        })
+        cb(fakeSession, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+      }
+      await new Promise((r) => setTimeout(r, 30))
+    }
+
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      // 1. Statutory holiday (2026-10-01 National Day): silently skipped, no Feishu message sent
+      vi.setSystemTime(new Date(2026, 9, 1, 9, 30, 0))
+      await emitScheduleTurn('sess-wd-holiday', 'msg-wd-holiday')
+      expect(sendScheduleMessage).not.toHaveBeenCalled()
+      expect(archiveSession).toHaveBeenCalledWith('sess-wd-holiday')
+      expect(store.listEvents(5)[0]?.summary).toContain('法定节假日（国庆节）')
+
+      // 2. Official makeup workday Saturday (2026-10-10): delivered normally!
+      vi.setSystemTime(new Date(2026, 9, 10, 9, 30, 0))
+      await emitScheduleTurn('sess-wd-makeup', 'msg-wd-makeup')
+      expect(sendScheduleMessage).toHaveBeenCalledTimes(1)
+      expect(sendScheduleMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scheduleTitle: '每日工作日晨报',
+          markdown: '今日晨报：系统稳定运行。',
+        }),
+      )
+    } finally {
+      vi.useRealTimers()
+      notifier.stop()
+      store.close()
+    }
   })
 })

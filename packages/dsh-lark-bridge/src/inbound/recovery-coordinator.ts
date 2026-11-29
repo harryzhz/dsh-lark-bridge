@@ -693,7 +693,6 @@ export class TurnRecoveryCoordinator {
         replyMode: member.replyMode,
         trigger: member.trigger,
         allowSilentEmptyReply: member.allowSilentEmptyReply,
-        ...(boundDecision.silentOnly ? { silentOnly: true } : {}),
         ...(member.reactionId ? { reactionId: member.reactionId } : {}),
         startedAtMs: member.startedAtMs,
         transport,
@@ -799,7 +798,6 @@ export class TurnRecoveryCoordinator {
             sessionId,
             session: liveAgent.session,
             canPublish: () =>
-              !boundDecision.silentOnly &&
               !isSilenced() &&
               !isBatchCancelled() &&
               !this.host.isDisposed(),
@@ -847,7 +845,7 @@ export class TurnRecoveryCoordinator {
         onSilencedByTool: () => {
           latestItem.activeTurn.silencedByControl = true
         },
-        ...(boundDecision.sendIntermediateMessages && !boundDecision.silentOnly
+        ...(boundDecision.sendIntermediateMessages
           ? {
               onIntermediate: this.delivery.createIntermediateDeliveryHandler({
                 bot,
