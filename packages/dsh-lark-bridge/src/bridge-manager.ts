@@ -1240,6 +1240,7 @@ export class LarkBridgeManager {
     readonly chatId?: string
     readonly deliveryMode?: LarkScheduleDeliveryMode
     readonly notifyOn?: LarkScheduleNotifyOn
+    readonly skipNonWorkdays?: boolean
   }) {
     return this.facade.agentCreateSchedule(input)
   }

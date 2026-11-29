@@ -94,7 +94,6 @@ export function ReminderEditDialog({
           <div className="fb-schedule-dialog-sub">
             {[
               `投递目标：${originLabel}`,
-              target.kind === 'delegation' ? '委派跟进' : null,
               stakeholderSummary || null,
               '仅触发一次，触发后自动归档',
             ]

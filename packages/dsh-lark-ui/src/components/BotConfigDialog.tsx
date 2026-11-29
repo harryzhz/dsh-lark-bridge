@@ -102,11 +102,10 @@ export const DEFAULT_DREAMING_CONFIG: BotDreamingConfig = {
 export const DEFAULT_PROACTIVE_CONFIG: BotProactiveConfig = {
   remindersEnabled: false,
   reminderCreationMode: 'silent',
-  delegationFollowupEnabled: false,
   quietHoursEnabled: true,
   quietHoursStart: '00:00',
   quietHoursEnd: '08:00',
-  skipWeekends: false,
+  skipNonWorkdays: false,
   autoCodeEnabled: false,
   branchPrefix: 'agent/',
 }
@@ -262,7 +261,6 @@ export function newBotConfig(
       proactive: {
         ...DEFAULT_PROACTIVE_CONFIG,
         remindersEnabled: true,
-        delegationFollowupEnabled: true,
         autoCodeEnabled: true,
       },
     },

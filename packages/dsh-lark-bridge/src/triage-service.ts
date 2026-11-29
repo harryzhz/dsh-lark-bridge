@@ -862,7 +862,6 @@ export class LlmTriageService {
 
     const tierRoutingActive =
       !input.hasActiveWorker &&
-      !input.decision.silentOnly &&
       hasConfiguredTierRouting(input.routerConfig)
     const { system, userText } = this.buildTriagePrompts(
       input,
@@ -966,7 +965,6 @@ export class LlmTriageService {
       toolCalls: run.toolCalls,
       text: run.assembledText,
       hasActiveWorker: input.hasActiveWorker,
-      ...(input.decision.silentOnly ? { silentOnly: true } : {}),
       trigger: input.decision.trigger,
       ...(peerMentions.length > 0 ? { peerMentions } : {}),
     })
@@ -1040,12 +1038,6 @@ export class LlmTriageService {
             .filter(Boolean)
             .join('\n\n')
 
-    const delegationFollowupEnabled = Boolean(
-      input.bot.experimental.proactive.remindersEnabled &&
-        input.bot.experimental.proactive.delegationFollowupEnabled,
-    )
-    const silentOnly = Boolean(input.decision.silentOnly)
-
     const system = buildTriageSystemPrompt({
       botName: input.bot.name,
       ...(roleName ? { botRoleName: roleName } : {}),
@@ -1055,14 +1047,12 @@ export class LlmTriageService {
       trigger: input.decision.trigger,
       ...(peerMentions.length > 0 ? { peerMentions } : {}),
       ...(input.decision.listenerName ? { listenerName: input.decision.listenerName } : {}),
-      ...(input.decision.trigger === 'listener' && !silentOnly && input.group?.listener?.prompt
+      ...(input.decision.trigger === 'listener' && input.group?.listener?.prompt
         ? { listenerPrompt: input.group.listener.prompt }
         : {}),
       ...(input.routerConfig.systemPrompt
         ? { systemPromptTemplate: input.routerConfig.systemPrompt }
         : {}),
-      ...(delegationFollowupEnabled ? { delegationFollowupEnabled: true } : {}),
-      ...(silentOnly ? { silentOnly: true } : {}),
       ...(tierRoutingActive ? { tierRouting: input.routerConfig.tierRouting } : {}),
     })
 
@@ -1085,8 +1075,6 @@ export class LlmTriageService {
       ...(input.activeChatListeners && input.activeChatListeners.length > 0
         ? { activeChatListeners: input.activeChatListeners }
         : {}),
-      ...(silentOnly ? { silentOnly: true } : {}),
-      ...(delegationFollowupEnabled ? { delegationFollowupEnabled: true } : {}),
       ...(lastWorkerReply ? { lastWorkerReply } : {}),
       recentMessages,
       recentMessageCount: input.routerConfig.recentMessageCount,

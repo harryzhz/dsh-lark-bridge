@@ -4,6 +4,12 @@ import { existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'no
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { resolveDataDir, runDbCliCommand, runOfflineDoctor } from '@dsh-lark/dsh-lark-bridge/db-cli'
+import {
+  describeWorkdayReason,
+  formatLocalDateKey,
+  inspectWorkday,
+  nextWorkday,
+} from '@dsh-lark/lark-core'
 
 const HELP = `lark-bridge — DSH 飞书桥接辅助 CLI（零密钥暴露，自动感知当前会话上下文）
 
@@ -23,18 +29,19 @@ const HELP = `lark-bridge — DSH 飞书桥接辅助 CLI（零密钥暴露，自
   lark-bridge memory upsert --type <feedback|user|project|reference> --title <标题> (--content <正文> | --content-file <路径>) [--bot <botId>] [--scope bot|chat|workspace] [--scope-id <id>] [--tags a,b] [--confidence high|medium] [--supersedes <oldId>] [--reason <原因>] [--pin]
   lark-bridge memory supersede <memoryId> --reason <原因> [--type <type>] [--title <标题> (--content <正文> | --content-file <路径>)] [--scope bot|chat|workspace] [--scope-id <id>] [--tags a,b] [--pin]
   lark-bridge memory forget <memoryId> [--reason <原因>]
+  lark-bridge workday [YYYY-MM-DD] [--next]
   lark-bridge reminder list [--status active|archived|all]
-  lark-bridge reminder create --title <标题> (--at "<YYYY-MM-DD HH:mm|ISO>" | --after <秒>) (--prompt <文本> | --prompt-file <路径>) [--kind general|delegation] [--reason <原因>] [--urgency normal|high] [--mention <openId[:姓名]>] [--cc <openId[:姓名]>] [--bot <botId>] [--chat <chatId>] [--user <openId>] [--reply-to <messageId>] [--mode thread|chat|p2p] [--cwd <目录>] [--worktree <路径> --branch <分支> [--pr <链接>]]
+  lark-bridge reminder create --title <标题> (--at "<YYYY-MM-DD HH:mm|ISO>" | --after <秒>) (--prompt <文本> | --prompt-file <路径>) [--reason <原因>] [--urgency normal|high] [--mention <openId[:姓名]>] [--cc <openId[:姓名]>] [--bot <botId>] [--chat <chatId>] [--user <openId>] [--reply-to <messageId>] [--mode thread|chat|p2p] [--cwd <目录>] [--worktree <路径> --branch <分支> [--pr <链接>]]
   lark-bridge reminder update <reminderId> [--title <标题>] [--at "<YYYY-MM-DD HH:mm|ISO>"] [--prompt <文本> | --prompt-file <路径>] [--reason <原因>] [--mention <openId[:姓名]>] [--cc <openId[:姓名]>]
   lark-bridge reminder cancel <reminderId>
   lark-bridge reminder run <reminderId>
   lark-bridge worktree create <slug> [--prefix agent/] [--base HEAD] [--cwd <仓库目录>]
   lark-bridge worktree list [--cwd <仓库目录>]
   lark-bridge schedule list
-  lark-bridge schedule create --title <标题> (--prompt <文本> | --prompt-file <路径>) (--cron <表达式> | --daily <HH:MM> | --weekly <1,2..@HH:MM> | --every <秒> | --after <秒>) [--tz Asia/Shanghai] [--bot <botId> --chat <chatId>] [--mode chat|thread] [--notify non_empty|always|error_only] [--cwd <目录>] [--preset <id>]
+  lark-bridge schedule create --title <标题> (--prompt <文本> | --prompt-file <路径>) (--cron <表达式> | --daily <HH:MM> | --weekly <1,2..@HH:MM> | --every <秒> | --after <秒>) [--tz Asia/Shanghai] [--bot <botId> --chat <chatId>] [--mode chat|thread] [--notify non_empty|always|error_only] [--skip-non-workdays] [--cwd <目录>] [--preset <id>]
   lark-bridge schedule update <scheduleId> [--title <标题>] [--prompt <文本> | --prompt-file <路径>] [--cron <表达式> | --daily <HH:MM> | --weekly <1,2..@HH:MM> | --every <秒> | --after <秒>] [--tz Asia/Shanghai] [--cwd <目录>] [--preset <id>] [--pause | --resume]
   lark-bridge schedule delete <scheduleId>
-  lark-bridge schedule bind <scheduleId> --bot <botId> --chat <chatId> [--mode chat|thread] [--notify non_empty|always|error_only]
+  lark-bridge schedule bind <scheduleId> --bot <botId> --chat <chatId> [--mode chat|thread] [--notify non_empty|always|error_only] [--skip-non-workdays]
   lark-bridge schedule run <scheduleId>
   lark-bridge db status [--data-dir <目录>]
   lark-bridge db migrate [--data-dir <目录>] [--from <state.json>] [--dry-run] [--force]
@@ -93,6 +100,8 @@ const BOOL_FLAGS = new Set([
   'allow-in-session',
   'pause',
   'resume',
+  'next',
+  'skip-non-workdays',
 ])
 
 function parseCliArgs(argv) {
@@ -914,6 +923,7 @@ async function handleScheduleCommand(endpoint, positionals, flags, sessionId) {
       ...(flags.chat ? { chatId: String(flags.chat) } : {}),
       ...(flags.mode ? { deliveryMode: String(flags.mode) } : {}),
       ...(flags.notify ? { notifyOn: String(flags.notify) } : {}),
+      ...(flags['skip-non-workdays'] ? { skipNonWorkdays: true } : {}),
     })
     printJson(data)
     return
@@ -979,6 +989,7 @@ async function handleScheduleCommand(endpoint, positionals, flags, sessionId) {
         targets: [{ botId, chatId }],
         deliveryMode: String(flags.mode || 'chat'),
         notifyOn: String(flags.notify || 'non_empty'),
+        ...(flags['skip-non-workdays'] ? { skipNonWorkdays: true } : {}),
       },
     )
     printJson(data)
@@ -998,6 +1009,25 @@ async function main() {
   const cmd = positionals[0]
   if (!cmd || flags.help || cmd === 'help') {
     process.stdout.write(HELP)
+    return
+  }
+
+  if (cmd === 'workday') {
+    const rawDate = positionals[1] ?? (typeof flags.date === 'string' ? flags.date : undefined)
+    const info = inspectWorkday(rawDate)
+    const nextDate = nextWorkday(rawDate)
+    const nextInfo = inspectWorkday(nextDate)
+    printJson({
+      ok: true,
+      ...info,
+      description: describeWorkdayReason(info),
+      nextWorkday: formatLocalDateKey(nextDate),
+      nextWorkdayInfo: {
+        ...nextInfo,
+        description: describeWorkdayReason(nextInfo),
+      },
+      ...(flags.next ? { targetWorkday: info.isWorkday ? info.date : formatLocalDateKey(nextDate) } : {}),
+    })
     return
   }
 

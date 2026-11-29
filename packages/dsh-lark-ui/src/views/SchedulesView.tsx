@@ -268,7 +268,7 @@ function RemindersList({
           {filtered
             ? '没有匹配的提醒事项'
             : filter === 'active'
-              ? '暂无待触发的提醒事项。智能体开启「主动工作 → 主动创建提醒事项」或调用 lark-bridge reminder create 后会自动显示在这里'
+              ? '暂无待触发的提醒事项。智能体开启「主动工作 → 主动跟进提醒」或调用 lark-bridge reminder create 后会自动显示在这里'
               : filter === 'archived'
                 ? '暂无已归档的提醒事项'
                 : '暂无提醒事项'}
@@ -300,7 +300,6 @@ function RemindersList({
               <div className="fb-item-title">
                 <span>{item.title}</span>
                 <Tag tone={badge.tone}>{badge.label}</Tag>
-                {item.kind === 'delegation' && <Tag tone="info">委派跟进</Tag>}
                 {item.urgency === 'high' && <Tag tone="warning">高优</Tag>}
                 <Tag tone="quiet">{formatReminderOrigin(item)}</Tag>
                 {item.worktree && <Tag tone="info">{`分支 · ${item.worktree.branch}`}</Tag>}
@@ -311,10 +310,11 @@ function RemindersList({
                   `计划触发 ${formatIsoTime(item.scheduledAt)}`,
                   item.deferredFromScheduledAt
                     ? `${
-                        item.deferredReason === 'weekend'
-                          ? '避开周末顺延自'
-                          : item.deferredReason === 'quiet_hours_and_weekend'
-                            ? '免打扰与避开周末顺延自'
+                        item.deferredReason === 'non_workday' || item.deferredReason === 'weekend'
+                          ? '非工作日顺延自'
+                          : item.deferredReason === 'quiet_hours_and_non_workday' ||
+                              item.deferredReason === 'quiet_hours_and_weekend'
+                            ? '免打扰与非工作日顺延自'
                             : '免打扰顺延自'
                       } ${formatIsoTime(item.deferredFromScheduledAt)}`
                     : null,
@@ -508,6 +508,7 @@ function PeriodicSchedulesList({
                   s.status === 'active' ? `下次 ${formatIsoTime(s.scheduledAt)}` : null,
                   s.lastDeliveredAt ? `上次 ${formatIsoTime(s.lastDeliveredAt)}` : null,
                   effectiveEnabled ? choiceLabel(SCHEDULE_NOTIFY_ON, s.binding.notifyOn) : null,
+                  effectiveEnabled && s.binding.skipNonWorkdays ? '避开非工作日' : null,
                   effectiveEnabled && targetNames.length > 1 ? targetNames.join('、') : null,
                 ]
                   .filter(Boolean)

@@ -349,6 +349,7 @@ export interface LarkScheduleBinding {
   readonly deliveryMode: LarkScheduleDeliveryMode
   readonly notifyOn: LarkScheduleNotifyOn
   readonly sendIntermediateMessages?: boolean
+  readonly skipNonWorkdays?: boolean
 }
 
 export interface LarkScheduleOriginHint {

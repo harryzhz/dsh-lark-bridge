@@ -85,10 +85,11 @@ export interface BotDreamingConfig {
 export interface BotProactiveConfig {
   remindersEnabled: boolean
   reminderCreationMode: ReminderCreationMode
-  delegationFollowupEnabled?: boolean
   quietHoursEnabled?: boolean
   quietHoursStart?: string
   quietHoursEnd?: string
+  skipNonWorkdays?: boolean
+  /** @deprecated Legacy alias migrated to `skipNonWorkdays`. */
   skipWeekends?: boolean
   autoCodeEnabled: boolean
   branchPrefix: string
@@ -315,7 +316,12 @@ export interface ReminderItem {
   urgency?: 'normal' | 'high'
   retryCount?: number
   deferredFromScheduledAt?: string
-  deferredReason?: 'quiet_hours' | 'weekend' | 'quiet_hours_and_weekend'
+  deferredReason?:
+    | 'quiet_hours'
+    | 'non_workday'
+    | 'quiet_hours_and_non_workday'
+    | 'weekend'
+    | 'quiet_hours_and_weekend'
   chainDepth?: number
   createdAtMs: number
   updatedAtMs: number
@@ -922,6 +928,7 @@ export interface ScheduleBinding {
   deliveryMode: ScheduleDeliveryMode
   notifyOn: ScheduleNotifyOn
   sendIntermediateMessages?: boolean
+  skipNonWorkdays?: boolean
 }
 
 export interface ScheduleOriginHint {

@@ -717,6 +717,7 @@ export class AgentToolFacade {
     readonly chatId?: string
     readonly deliveryMode?: LarkScheduleDeliveryMode
     readonly notifyOn?: LarkScheduleNotifyOn
+    readonly skipNonWorkdays?: boolean
   }) {
     const identity = this.resolveCliSessionIdentity(input.sessionId, input.externalSessionId)
     const ctxInfo = this.resolveAgentContext(input.sessionId, input.externalSessionId)
@@ -757,6 +758,7 @@ export class AgentToolFacade {
       ...(targets.length > 0 ? { targets } : {}),
       ...(input.deliveryMode ? { deliveryMode: input.deliveryMode } : {}),
       ...(input.notifyOn ? { notifyOn: input.notifyOn } : {}),
+      ...(input.skipNonWorkdays !== undefined ? { skipNonWorkdays: input.skipNonWorkdays } : {}),
     })
   }
 
@@ -973,9 +975,7 @@ export class AgentToolFacade {
       ? `提醒事项异常 · ${item.title}`
       : item.worktree
         ? `主动跟进与代码待审 · ${item.title}`
-        : item.kind === 'delegation'
-          ? `委派事项跟进 · ${item.title}`
-          : `主动跟进提醒 · ${item.title}`
+        : `主动跟进提醒 · ${item.title}`
 
     if (item.origin.chatType === 'p2p' && item.origin.userOpenId) {
       const card = buildReplyCard({

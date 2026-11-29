@@ -141,10 +141,9 @@ export class TurnReplyDelivery {
   }
 
   shouldNotifyInterruptedTurn(
-    turn: Pick<LarkPendingTurn, 'trigger' | 'allowSilentEmptyReply'> & { readonly silentOnly?: boolean },
+    turn: Pick<LarkPendingTurn, 'trigger' | 'allowSilentEmptyReply'>,
     intermediateSentCount = 0,
   ): boolean {
-    if (turn.silentOnly) return false
     if (turn.trigger === 'listener' && turn.allowSilentEmptyReply && intermediateSentCount === 0) {
       return false
     }
@@ -246,7 +245,7 @@ export class TurnReplyDelivery {
       onRoutePromoted,
     } = input
     return async (stepText: string) => {
-      if (decision.silentOnly || isSuppressed()) return
+      if (isSuppressed()) return
       const intermediate = await this.deliverIntermediateReply(
         bot,
         transport,
@@ -412,9 +411,8 @@ export class TurnReplyDelivery {
         })
     const hasFinalText = normalizedReply.length > 0
     const isSilentSkip =
-      Boolean(effectiveDecision.silentOnly) ||
-      ((Boolean(silencedItem) || (effectiveDecision.allowSilentEmptyReply && !hasFinalText)) &&
-        intermediateSentCount === 0)
+      (Boolean(silencedItem) || (effectiveDecision.allowSilentEmptyReply && !hasFinalText)) &&
+      intermediateSentCount === 0
 
     const replySender = this.hydrator.resolveTelemetrySender(
       bot.id,
@@ -425,11 +423,7 @@ export class TurnReplyDelivery {
     const normalizedQueueWaitMs = Math.min(latencyMs, Math.max(0, Math.round(queueWaitMs)))
     const normalizedExecMs = Math.min(latencyMs, Math.max(0, Math.round(execMs)))
     if (isSilentSkip) {
-      const silenceSource = silencedItem
-        ? 'control'
-        : effectiveDecision.silentOnly
-          ? 'delegation'
-          : 'sentinel'
+      const silenceSource = silencedItem ? 'control' : 'sentinel'
       this.host.store.recordMetric({
         botId: bot.id,
         chatId: latestItem.msg.chatId,
@@ -448,9 +442,7 @@ export class TurnReplyDelivery {
         ? silencedItem.activeTurn.silenceReason
           ? `工具显式静默：${silencedItem.activeTurn.silenceReason}`
           : '工具显式静默，已跳过回复'
-        : effectiveDecision.silentOnly
-          ? '委派跟进后台观察完成，已静默跳过回复'
-          : '判断无需回复，已静默'
+        : '判断无需回复，已静默'
       this.host.store.recordEvent({
         botId: bot.id,
         chatId: latestItem.msg.chatId,

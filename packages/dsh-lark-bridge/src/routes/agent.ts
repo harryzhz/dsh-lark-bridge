@@ -113,6 +113,7 @@ export const agentRoutes: readonly LarkRouteDefinition[] = [
         chatId?: string
         deliveryMode?: LarkScheduleDeliveryMode
         notifyOn?: LarkScheduleNotifyOn
+        skipNonWorkdays?: boolean
       }
       if (!body.title?.trim() || !body.prompt?.trim() || !body.timing) {
         return ok({ ok: false, error: 'title, prompt and timing are required' }, 400)
@@ -129,6 +130,9 @@ export const agentRoutes: readonly LarkRouteDefinition[] = [
         ...(body.chatId ? { chatId: body.chatId } : {}),
         ...(body.deliveryMode ? { deliveryMode: body.deliveryMode } : {}),
         ...(body.notifyOn ? { notifyOn: body.notifyOn } : {}),
+        ...(typeof body.skipNonWorkdays === 'boolean'
+          ? { skipNonWorkdays: body.skipNonWorkdays }
+          : {}),
       })
       return ok({ ok: true, ...created }, 201)
     },

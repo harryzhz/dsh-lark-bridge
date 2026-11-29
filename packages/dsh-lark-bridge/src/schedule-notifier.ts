@@ -14,7 +14,10 @@ import {
   composeRoleReminder,
   composeScheduleContextReminder,
   composeSystemReminder,
+  describeWorkdayReason,
   expandWorkingDir,
+  inspectWorkday,
+  isNonWorkday,
   normalizeReplyText,
   resolveEffectiveAgentRuntime,
   resolveEffectiveWorkingDir,
@@ -616,6 +619,8 @@ export class ScheduleNotifier {
       enabled,
       deliveryMode,
       notifyOn,
+      ...(explicit?.skipNonWorkdays ? { skipNonWorkdays: true } : {}),
+      workday: inspectWorkday(new Date()),
       targets: richTargets,
     })
   }
@@ -666,6 +671,7 @@ export class ScheduleNotifier {
     readonly targets?: readonly LarkScheduleTarget[]
     readonly deliveryMode?: LarkScheduleDeliveryMode
     readonly notifyOn?: LarkScheduleNotifyOn
+    readonly skipNonWorkdays?: boolean
   }): Promise<{ readonly entry: ScheduleEntryLike; readonly binding?: LarkScheduleBinding }> {
     const service = this.service()
     if (!service?.create) {
@@ -709,6 +715,7 @@ export class ScheduleNotifier {
         targets: input.targets,
         deliveryMode: input.deliveryMode ?? 'chat',
         notifyOn: input.notifyOn ?? 'non_empty',
+        ...(input.skipNonWorkdays ? { skipNonWorkdays: true } : {}),
       })
       void this.refreshScheduleContextCache()
     }
@@ -928,6 +935,7 @@ export class ScheduleNotifier {
     if (!entry) return
     const explicit = this.host.store.getScheduleBinding(entry.id)
     if (!explicit?.enabled || !explicit.sendIntermediateMessages) return
+    if (explicit.skipNonWorkdays && isNonWorkday(new Date())) return
     const cleanStep = normalizeReplyText(stepText, {
       allowSilentSentinel: true,
     })
@@ -1008,6 +1016,30 @@ export class ScheduleNotifier {
     const latencyMs = Date.now() - turn.startedMs
 
     if (!isError) {
+      if (explicit?.skipNonWorkdays) {
+        const dayInfo = inspectWorkday(new Date())
+        if (dayInfo.isNonWorkday) {
+          this.host.store.recordMetric({
+            botId: primaryTarget.botId,
+            chatId: primaryTarget.chatId,
+            sessionId: session.id,
+            trigger: 'schedule',
+            kind: 'silent_skip',
+          })
+          this.host.store.recordEvent({
+            botId: primaryTarget.botId,
+            chatId: primaryTarget.chatId,
+            sessionId: session.id,
+            durationMs: latencyMs,
+            kind: 'silent_skip',
+            summary: `自动化任务「${entry.title}」命中非工作日免打扰（${describeWorkdayReason(dayInfo)}），已静默跳过通知`,
+          })
+          if (entry.target.kind === 'new') {
+            await this.host.workspaces.archiveSession(session.id)
+          }
+          return
+        }
+      }
       if (notifyOn === 'error_only') return
       if (replyText.length === 0 && turn.replyTracker.intermediateCount > 0) {
         return

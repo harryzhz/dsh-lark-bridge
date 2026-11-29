@@ -574,11 +574,7 @@ export class TurnRoutingCoordinator {
       ...(result.usage ? { usage: result.usage } : {}),
     })
 
-    if (
-      decision.trigger !== 'mention' &&
-      (result.verdict.action === 'silent' ||
-        (decision.silentOnly && result.verdict.action === 'quick_reply'))
-    ) {
+    if (decision.trigger !== 'mention' && result.verdict.action === 'silent') {
       const silentLatencyMs = Math.max(0, result.durationMs)
       this.host.store.recordMetric({
         botId: bot.id,
@@ -609,7 +605,6 @@ export class TurnRoutingCoordinator {
     }
 
     if (
-      !decision.silentOnly &&
       result.verdict.action === 'quick_reply' &&
       !hasActiveWorker &&
       result.verdict.replyText
@@ -694,7 +689,6 @@ export class TurnRoutingCoordinator {
     let routedRuntime: RoutedTierSelection | undefined
     if (
       !hasActiveWorker &&
-      !decision.silentOnly &&
       !result.verdict.fallback &&
       hasConfiguredTierRouting(routerConfig)
     ) {

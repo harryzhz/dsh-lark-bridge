@@ -68,7 +68,6 @@ export function canSilenceTurnByControl(
 export function isEligibleForNativeCot(decision: AgentDecision): boolean {
   return (
     Boolean(decision.cotEnabled) &&
-    !decision.silentOnly &&
     !decision.allowSilentEmptyReply
   )
 }
@@ -185,7 +184,6 @@ export interface ActiveTurnRecord {
   readonly trigger: string
   readonly listenerName?: string
   readonly allowSilentEmptyReply: boolean
-  readonly silentOnly?: boolean
   readonly reactionId?: string
   readonly startedAtMs: number
   readonly transport: LarkBotTransport

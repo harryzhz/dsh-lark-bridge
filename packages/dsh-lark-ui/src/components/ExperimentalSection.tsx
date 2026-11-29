@@ -454,11 +454,11 @@ export function ExperimentalSection({
       </div>
 
       <SettingRow
-        title="主动创建提醒事项"
-        desc="识别待跟进节点、发版核查与错峰汇报事项"
+        title="主动跟进提醒"
+        desc="在参与或监听的对话中识别待跟进节点、委派事项、发版核查与错峰汇报"
       >
         <Switch
-          label="主动创建提醒事项"
+          label="主动跟进提醒"
           checked={proactive.remindersEnabled}
           onChange={(remindersEnabled) =>
             patchProactive({
@@ -478,26 +478,6 @@ export function ExperimentalSection({
               value={proactive.reminderCreationMode}
               options={REMINDER_CREATION_MODES}
               onChange={(reminderCreationMode) => patchProactive({ reminderCreationMode })}
-            />
-          </SettingRow>
-          <SettingRow
-            title="委派事项跟进"
-            desc="静默记录群内 A @ B 明确指派，逾期提醒负责人并 cc 发起人（已回应未给结果自动顺延复查）"
-          >
-            <Switch
-              label="委派事项跟进"
-              checked={Boolean(proactive.delegationFollowupEnabled)}
-              onChange={(delegationFollowupEnabled) =>
-                patchProactive({
-                  delegationFollowupEnabled,
-                  ...(delegationFollowupEnabled && !proactive.quietHoursEnabled
-                    ? {
-                        quietHoursEnabled: true,
-                        ...defaultQuietWindowPatch(),
-                      }
-                    : {}),
-                })
-              }
             />
           </SettingRow>
           <SettingRow
@@ -536,13 +516,13 @@ export function ExperimentalSection({
             </NestedSettings>
           )}
           <SettingRow
-            title="避开周末"
-            desc="非紧急提醒落在周六、周日时自动顺延至周一早晨"
+            title="非工作日免打扰"
+            desc="非紧急提醒落在周末或法定节假日时自动顺延至下一工作日早晨（调休补班按工作日处理）"
           >
             <Switch
-              label="避开周末"
-              checked={Boolean(proactive.skipWeekends)}
-              onChange={(skipWeekends) => patchProactive({ skipWeekends })}
+              label="非工作日免打扰"
+              checked={Boolean(proactive.skipNonWorkdays ?? proactive.skipWeekends)}
+              onChange={(skipNonWorkdays) => patchProactive({ skipNonWorkdays })}
             />
           </SettingRow>
         </NestedSettings>

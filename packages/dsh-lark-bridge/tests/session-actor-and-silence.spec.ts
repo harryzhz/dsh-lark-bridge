@@ -508,7 +508,7 @@ describe('SessionActor invariants, structured silence control & SessionTitleGuar
     store.close()
   })
 
-  it('hard-suppresses Feishu replies and reactions for silentOnly A @ B delegation observation even when agent emits prose', async () => {
+  it('ignores unmentioned A @ B peer messages when group passive listener is not enabled even with proactive reminders enabled', async () => {
     const dir = makeTempDir()
     const store = new LarkBridgeStore(dir)
     const runtime = createMockRuntimeCtx()
@@ -525,9 +525,9 @@ describe('SessionActor invariants, structured silence control & SessionTitleGuar
     )
 
     store.upsertBot({
-      id: 'bot-del-obs',
-      name: 'ObserverBot',
-      larkAppId: 'cli_del_obs',
+      id: 'bot-no-obs',
+      name: 'UnifiedBot',
+      larkAppId: 'cli_no_obs',
       larkAppSecret: 'mock-secret-value',
       defaultWorkingDir: dir,
       agentPreset: 'standard',
@@ -536,14 +536,13 @@ describe('SessionActor invariants, structured silence control & SessionTitleGuar
         dreaming: { enabled: false },
         proactive: {
           remindersEnabled: true,
-          delegationFollowupEnabled: true,
           reminderCreationMode: 'silent',
         },
       },
     })
     store.upsertGroup({
-      botId: 'bot-del-obs',
-      chatId: 'oc_del_chat',
+      botId: 'bot-no-obs',
+      chatId: 'oc_no_listener_chat',
       chatName: '协作群',
       enabled: true,
     })
@@ -557,20 +556,12 @@ describe('SessionActor invariants, structured silence control & SessionTitleGuar
       sendReply,
     } as unknown as LarkBotTransport
 
-    let observedSessionId = ''
-    const turnEntered = new Promise<void>((resolve) => {
-      runtime.setOnTurnStarted((sid) => {
-        observedSessionId = sid
-        resolve()
-      })
-    })
-
     const msg: InboundLarkMessage = {
-      botId: 'bot-del-obs',
-      larkAppId: 'cli_del_obs',
+      botId: 'bot-no-obs',
+      larkAppId: 'cli_no_obs',
       botOpenId: 'ou_bot_obs',
       messageId: 'om_del_in_1',
-      chatId: 'oc_del_chat',
+      chatId: 'oc_no_listener_chat',
       chatType: 'group',
       msgType: 'text',
       senderOpenId: 'ou_alex',
@@ -582,20 +573,11 @@ describe('SessionActor invariants, structured silence control & SessionTitleGuar
       createTimeMs: Date.now(),
     }
 
-    const turnPromise = manager.inbound.handleInbound('bot-del-obs', fakeTransport, msg)
-    await turnEntered
-
-    // Even if the model forgets to call `lark-bridge silence` and emits text,
-    // silentOnly guarantees zero emoji reaction, zero chat reply, and clean session disposal!
-    runtime.finishCurrentTurn('好的，我已经在后台帮你记下提醒了。')
-    await turnPromise
+    await manager.inbound.handleInbound('bot-no-obs', fakeTransport, msg)
 
     expect(addReaction).not.toHaveBeenCalled()
     expect(sendReply).not.toHaveBeenCalled()
-    expect(runtime.disposedSessions).toContain(observedSessionId)
     expect(store.listBindings()).toHaveLength(0)
-    const silentEvent = store.listEvents(10).find((e) => e.kind === 'silent_skip')
-    expect(silentEvent?.summary).toContain('委派跟进后台观察完成')
 
     await manager.stop()
     store.close()

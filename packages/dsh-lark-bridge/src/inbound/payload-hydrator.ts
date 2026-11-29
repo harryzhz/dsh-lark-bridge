@@ -598,7 +598,6 @@ export class InboundPayloadHydrator {
       ...tail.decision,
       allowSilentEmptyReply: live.every((i) => i.decision.allowSilentEmptyReply),
       autoCloseAfterCompletion: live.every((i) => i.decision.autoCloseAfterCompletion),
-      ...(live.every((i) => Boolean(i.decision.silentOnly)) ? { silentOnly: true } : {}),
       turnReminders: mergedReminders,
       userText: mergedUserText,
       promptText: composeTurnPrompt(mergedReminders, mergedUserText),

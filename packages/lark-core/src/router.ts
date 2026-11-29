@@ -21,6 +21,7 @@ import {
   type RoutingDecision,
   type RoutingRuntimeContext,
 } from './types.js'
+import { describeWorkdayReason, type WorkdayInfo } from './workday.js'
 
 function escapeXmlAttr(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -390,6 +391,8 @@ export interface ScheduleContextReminderInput {
   readonly enabled: boolean
   readonly deliveryMode: 'chat' | 'thread'
   readonly notifyOn: 'non_empty' | 'always' | 'error_only'
+  readonly skipNonWorkdays?: boolean
+  readonly workday?: WorkdayInfo
   readonly targets: readonly ScheduleTargetContextItem[]
 }
 
@@ -399,8 +402,25 @@ export function composeScheduleContextReminder(input: ScheduleContextReminderInp
     `title="${escapeXmlAttr(input.title)}"`,
     `delivery_mode="${input.deliveryMode}"`,
     `notify_on="${input.notifyOn}"`,
+    ...(input.skipNonWorkdays ? ['skip_non_workdays="true"'] : []),
+    ...(input.workday
+      ? [
+          `today="${escapeXmlAttr(input.workday.date)}"`,
+          `is_workday="${input.workday.isWorkday ? 'true' : 'false'}"`,
+          `day_reason="${escapeXmlAttr(input.workday.reason)}"`,
+          ...(input.workday.holidayName
+            ? [`holiday="${escapeXmlAttr(input.workday.holidayName)}"`]
+            : []),
+        ]
+      : []),
   ]
   const lines: string[] = [`<schedule ${attrs.join(' ')}>`]
+
+  if (input.workday) {
+    lines.push(
+      `- 今日日历（确定性工具判定，勿自行推算）：${input.workday.date} ${describeWorkdayReason(input.workday)}；如需判断其他日期是否为工作日/非工作日，运行 \`lark-bridge workday [YYYY-MM-DD]\`。`,
+    )
+  }
 
   if (!input.enabled || input.targets.length === 0) {
     lines.push('通知目标：未配置默认群（如需主动推送飞书消息，使用 `lark-bridge send`）。')
@@ -680,27 +700,6 @@ function buildListenerReminder(listener: GroupListenerRule, msg: InboundLarkMess
   return lines.join('\n')
 }
 
-function buildDelegationFollowupReminder(
-  msg: InboundLarkMessage,
-  mode: 'silent_only' | 'assist',
-): string {
-  if (mode === 'silent_only') {
-    return [
-      `<delegation_followup mode="silent_only" chat_id="${escapeXmlAttr(msg.chatId)}">`,
-      '仅判断当前消息是否构成成员间明确的行动委派（A @ B 排查、修复、发版、审批、CR 或交付具体事项）：',
-      '1. 若属于需要后续核查的明确委派：先运行 `lark-bridge reminder list` 去重，再用 `lark-bridge reminder create --kind delegation` 登记跟进提醒（`--mention <B_open_id>:<B姓名>` 为主负责人，`--cc <A_open_id>:<A姓名>` 抄送发起人；有明确截止时间按截止时间，无明确时间则自适应：紧急故障 10 分钟、常规协作/CR/审批 1 小时，并在 `--prompt` 中要求核查话题与群主消息流、已回应但未给结果则顺延复查、已闭环则静默）。',
-      '2. 若仅是寒暄、纯信息同步、纯问答或无行动项的 @ 他人：不建提醒。',
-      '3. 本轮为后台静默观察，严禁向群聊回复文本，完成后直接调用 `lark-bridge silence --reason "<原因>"`。',
-      '</delegation_followup>',
-    ].join('\n')
-  }
-  return [
-    `<delegation_followup mode="assist" chat_id="${escapeXmlAttr(msg.chatId)}">`,
-    '已开启「委派事项跟进」：若当前消息属于 A @ B 的明确行动委派（排查/修复/发版/审批/CR/交付等），不要按“指派他人”直接忽略——可先运行 `lark-bridge reminder list` 去重，再在后台用 `lark-bridge reminder create --kind delegation --mention <B_open_id>:<B姓名> --cc <A_open_id>:<A姓名>` 登记跟进提醒（无明确时间则紧急故障 10 分钟、常规协作/CR/审批 1 小时）；如本身无需在群内插话，登记后调用 `lark-bridge silence` 静默退出。',
-    '</delegation_followup>',
-  ].join('\n')
-}
-
 function buildSubstituteReminder(
   targetName: string,
   disclosure: 'none' | 'subtle' | 'explicit',
@@ -755,7 +754,6 @@ interface ActiveThreadEvaluation {
   readonly allowSenderInActiveThread: boolean
   readonly isBarePeerMentionOnly: boolean
   readonly matchesSubstituteTarget: boolean
-  readonly hasDelegationCandidate: boolean
 }
 
 type AgentDecisionOverrides = Omit<
@@ -1019,17 +1017,6 @@ function evaluateActiveThreadState(
     bot.substituteMode.targets.some(
       (t) => mentionsOpenId(msg, t.openId) && msg.senderOpenId !== t.openId,
     )
-  const delegationEnabled = Boolean(
-    bot.experimental.proactive.remindersEnabled &&
-      bot.experimental.proactive.delegationFollowupEnabled,
-  )
-  const peerMentions = extractPeerUserMentions(msg)
-  const hasDelegationCandidate =
-    delegationEnabled &&
-    msg.senderType === 'user' &&
-    (msg.msgType === 'text' || msg.msgType === 'post') &&
-    peerMentions.length > 0 &&
-    stripBotMentions(msg.text, msg.mentions).length > 0
 
   return {
     hasWorkerSession,
@@ -1040,7 +1027,6 @@ function evaluateActiveThreadState(
     allowSenderInActiveThread,
     isBarePeerMentionOnly,
     matchesSubstituteTarget,
-    hasDelegationCandidate,
   }
 }
 
@@ -1094,9 +1080,6 @@ function routeActiveThreadFollowup(
     state.existingThreadTrigger === 'listener'
       ? (groupCtx.group?.listener?.allowSilentEmptyReply ?? true)
       : false
-  const turnReminders = state.hasDelegationCandidate
-    ? [buildDelegationFollowupReminder(msg, 'assist')]
-    : []
   const forksEphemeralToNewTopic =
     !msg.threadId &&
     Boolean(msg.rootId) &&
@@ -1115,8 +1098,7 @@ function routeActiveThreadFollowup(
     cotEnabled: !allowSilentEmptyReply && defaults.cotEnabled,
     allowSilentEmptyReply,
     autoCloseAfterCompletion: false,
-    ...(state.hasDelegationCandidate ? { delegationFollowup: true } : {}),
-    turnReminders,
+    turnReminders: [],
     userText,
   })
 }
@@ -1170,7 +1152,6 @@ function routePassiveListener(
   msg: InboundLarkMessage,
   defaults: ResolvedRoutingDefaults,
   groupCtx: ResolvedGroupRoutingContext,
-  hasDelegationCandidate: boolean,
   runtime: RoutingRuntimeContext,
 ): { readonly decision?: RoutingDecision; readonly ignoreReason?: string } {
   const listener = groupCtx.group?.listener
@@ -1188,10 +1169,7 @@ function routePassiveListener(
     runtime,
   )
   const userText = replaceMentionKeysWithNames(msg.text, msg.mentions) || `[${msg.msgType}]`
-  const turnReminders = [
-    buildListenerReminder(listener, msg),
-    ...(hasDelegationCandidate ? [buildDelegationFollowupReminder(msg, 'assist')] : []),
-  ]
+  const turnReminders = [buildListenerReminder(listener, msg)]
   return {
     decision: buildAgentDecision(defaults, {
       trigger: 'listener',
@@ -1205,7 +1183,6 @@ function routePassiveListener(
       allowSilentEmptyReply: listener.allowSilentEmptyReply,
       autoCloseAfterCompletion:
         listener.autoCloseAfterCompletion || listener.sessionMode === 'per_message',
-      ...(hasDelegationCandidate ? { delegationFollowup: true } : {}),
       turnReminders,
       userText,
       ...(listener.name ? { listenerName: listener.name } : {}),
@@ -1214,40 +1191,6 @@ function routePassiveListener(
         : {}),
     }),
   }
-}
-
-function routeSilentDelegationObserver(
-  bot: LarkBotConfig,
-  msg: InboundLarkMessage,
-  defaults: ResolvedRoutingDefaults,
-  runtime: RoutingRuntimeContext,
-): RoutingDecision {
-  const resolvedDelegationRoute = resolveSessionRoute(
-    bot,
-    msg,
-    'per_message',
-    'new-topic',
-    runtime,
-  )
-  const userText = replaceMentionKeysWithNames(msg.text, msg.mentions) || `[${msg.msgType}]`
-  const turnReminders = [buildDelegationFollowupReminder(msg, 'silent_only')]
-  return buildAgentDecision(defaults, {
-    trigger: 'listener',
-    routeKey: resolvedDelegationRoute.routeKey,
-    sessionMode: 'per_message',
-    replyMode: 'new-topic',
-    cotEnabled: false,
-    cotToolResultEnabled: false,
-    sendIntermediateMessages: false,
-    omitReceivedReactionEmoji: true,
-    allowSilentEmptyReply: true,
-    autoCloseAfterCompletion: true,
-    silentOnly: true,
-    delegationFollowup: true,
-    turnReminders,
-    userText,
-    listenerName: '委派事项跟进',
-  })
 }
 
 export function decideLarkRouting(
@@ -1302,15 +1245,9 @@ export function decideLarkRouting(
     msg,
     defaults,
     groupCtx,
-    activeThreadState.hasDelegationCandidate,
     runtime,
   )
   if (listenerResult.decision) return listenerResult.decision
-
-  // 6. Group chat: silent proactive delegation observer (`A @ B <task>`)
-  if (activeThreadState.hasDelegationCandidate) {
-    return routeSilentDelegationObserver(bot, msg, defaults, runtime)
-  }
 
   return { action: 'ignore', reason: listenerResult.ignoreReason ?? 'no_matching_rule' }
 }

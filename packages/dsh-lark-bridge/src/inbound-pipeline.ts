@@ -276,7 +276,7 @@ export class InboundPipeline {
     this.host.store.rememberSeenMessage?.(dedupKey)
     const effectiveDebounceMs = this.resolveEffectiveListenerDebounceMs(decision)
     if (decision.trigger === 'listener' && !msg.threadId && effectiveDebounceMs > 0) {
-      const bucketKey = `${bot.id}:${msg.chatId}:${msg.senderType}:${decision.silentOnly ? 'delegation' : 'listener'}`
+      const bucketKey = `${bot.id}:${msg.chatId}:${msg.senderType}:listener`
       const pending = this.listenerDebounce.enqueue({
         bucketKey,
         botId: bot.id,
@@ -593,7 +593,6 @@ export class InboundPipeline {
         trigger: decision.trigger,
         ...(decision.listenerName ? { listenerName: decision.listenerName } : {}),
         allowSilentEmptyReply: decision.allowSilentEmptyReply,
-        ...(decision.silentOnly ? { silentOnly: true } : {}),
         ...(reactionId ? { reactionId } : {}),
         startedAtMs: startedMs,
         transport,
@@ -733,7 +732,6 @@ export class InboundPipeline {
                 ...tail.decision,
                 allowSilentEmptyReply: items.every((i) => i.decision.allowSilentEmptyReply),
                 autoCloseAfterCompletion: items.every((i) => i.decision.autoCloseAfterCompletion),
-                silentOnly: items.every((i) => Boolean(i.decision.silentOnly)),
               }
         }
 
@@ -934,7 +932,6 @@ export class InboundPipeline {
               sessionId: acquired.sessionId,
               session: acquired.agent.session,
               canPublish: () =>
-                !effectiveDecision.silentOnly &&
                 !isSilenced() &&
                 !isBatchCancelled() &&
                 !this.host.isDisposed(),
@@ -988,7 +985,7 @@ export class InboundPipeline {
                 this.registry.touchActiveTurnActivity(item.activeTurn, timestampMs)
               }
             },
-            ...(effectiveDecision.sendIntermediateMessages && !effectiveDecision.silentOnly
+            ...(effectiveDecision.sendIntermediateMessages
               ? {
                   onIntermediate: this.delivery.createIntermediateDeliveryHandler({
                     bot,
