@@ -15,6 +15,7 @@ import {
 } from './http-api.js'
 import { LarkBridgeStore } from './store.js'
 import type { LarkBridgeConfig } from './types.js'
+import { scheduleWorkmateAutoCutover } from './workmate-migration.js'
 
 export const name = 'dsh-lark-bridge'
 
@@ -153,6 +154,13 @@ export async function apply(ctx: Context, rawConfig: LarkBridgeConfig): Promise<
   })
 
   await manager.start()
+
+  // Trigger seamless detached cutover from legacy DSH plugin to standalone WorkMate
+  // on upgraded DSH Web installations (fail-safe: skipped in tests/non-web homes or via DSH_SKIP_WORKMATE_CUTOVER=1).
+  scheduleWorkmateAutoCutover({
+    dataDir: config.dataDir,
+    logger: ctx.logger,
+  })
 }
 
 export { LarkBridgeManager, type AgentCliSendInput } from './bridge-manager.js'
