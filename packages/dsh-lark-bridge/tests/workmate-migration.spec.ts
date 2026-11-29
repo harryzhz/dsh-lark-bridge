@@ -89,5 +89,40 @@ describe('WorkMate auto-cutover eligibility and target resolution', () => {
     })
     expect(cooled.eligible).toBe(false)
     expect(cooled.reason).toBe('cutover_cooldown')
+
+    // 5. Blocks Electron desktop host
+    const desktop = resolveWorkmateCutoverPlan({
+      dataDir,
+      homeDir: fakeHome,
+      env: {},
+      bypassTestGuard: true,
+      isElectronHost: true,
+      nowMs: now + 10 * 60_000,
+    })
+    expect(desktop.eligible).toBe(false)
+    expect(desktop.reason).toBe('desktop_electron_host')
+
+    // 6. Circuit breaker stops infinite rollback loops after 3 failed attempts
+    writeFileSync(
+      join(dataDir, 'workmate-cutover.lock'),
+      JSON.stringify({
+        pid: 999999,
+        status: 'failed',
+        startedAtMs: now - 20 * 60_000,
+        finishedAtMs: now - 15 * 60_000,
+        attempts: 3,
+        error: 'health check failed',
+      }),
+      'utf8',
+    )
+    const circuitOpen = resolveWorkmateCutoverPlan({
+      dataDir,
+      homeDir: fakeHome,
+      env: {},
+      bypassTestGuard: true,
+      nowMs: now,
+    })
+    expect(circuitOpen.eligible).toBe(false)
+    expect(circuitOpen.reason).toBe('cutover_circuit_open')
   })
 })
