@@ -15,6 +15,9 @@ const CUTOVER_LOCK_FILENAME = 'workmate-cutover.lock'
 const CUTOVER_LOG_FILENAME = 'workmate-cutover.log'
 const CUTOVER_RUNNER_FILENAME = 'workmate-cutover-runner.mjs'
 const CUTOVER_COOLDOWN_MS = 5 * 60_000
+const CUTOVER_CIRCUIT_WINDOW_MS = 24 * 60 * 60_000
+const MAX_CUTOVER_ATTEMPTS = 3
+const DEFAULT_KERNEL_PACKAGE = '@deepseek-ai/dsh@0.2.2-rc.5'
 const DEFAULT_WORKMATE_TARBALL_URL =
   'https://github.com/harryzhz/workmate/releases/latest/download/workmate.tgz'
 
@@ -26,8 +29,10 @@ export interface WorkmateCutoverPlan {
   readonly cleanupGlobal: boolean
   readonly existingWorkmateCli?: string
   readonly tarballUrl: string
+  readonly installDir: string
   readonly logFile: string
   readonly lockFile: string
+  readonly attempts: number
 }
 
 export interface ResolveCutoverPlanOptions {
@@ -35,6 +40,7 @@ export interface ResolveCutoverPlanOptions {
   readonly homeDir?: string
   readonly env?: NodeJS.ProcessEnv
   readonly bypassTestGuard?: boolean
+  readonly isElectronHost?: boolean
   readonly nowMs?: number
 }
 
@@ -98,6 +104,14 @@ export function resolveExistingWorkmateCli(
   return undefined
 }
 
+interface CutoverLockRecord {
+  pid?: number
+  status?: string
+  startedAtMs?: number
+  finishedAtMs?: number
+  attempts?: number
+}
+
 export function resolveWorkmateCutoverPlan(options: ResolveCutoverPlanOptions): WorkmateCutoverPlan {
   const env = options.env ?? process.env
   const homeDir = options.homeDir ?? homedir()
@@ -109,6 +123,20 @@ export function resolveWorkmateCutoverPlan(options: ResolveCutoverPlanOptions): 
   const lockFile = join(resolvedDataDir, CUTOVER_LOCK_FILENAME)
   const existingWorkmateCli = resolveExistingWorkmateCli(homeDir, env)
   const tarballUrl = env.WORKMATE_TARBALL_URL?.trim() || DEFAULT_WORKMATE_TARBALL_URL
+  const installDir = join(homeDir, '.local', 'share', 'workmate')
+
+  let priorAttempts = 0
+  let lockData: CutoverLockRecord | null = null
+  if (existsSync(lockFile)) {
+    try {
+      lockData = JSON.parse(readFileSync(lockFile, 'utf8')) as CutoverLockRecord
+      if (typeof lockData?.attempts === 'number' && Number.isFinite(lockData.attempts)) {
+        priorAttempts = Math.max(0, Math.floor(lockData.attempts))
+      }
+    } catch {
+      lockData = null
+    }
+  }
 
   const basePlan = {
     sourceHome,
@@ -116,12 +144,19 @@ export function resolveWorkmateCutoverPlan(options: ResolveCutoverPlanOptions): 
     cleanupGlobal,
     ...(existingWorkmateCli ? { existingWorkmateCli } : {}),
     tarballUrl,
+    installDir,
     logFile,
     lockFile,
+    attempts: priorAttempts,
   }
 
   if (env.DSH_SKIP_WORKMATE_CUTOVER === '1') {
     return { eligible: false, reason: 'disabled_by_env', ...basePlan }
+  }
+  const isElectron =
+    options.isElectronHost ?? Boolean((process.versions as Record<string, string | undefined>).electron)
+  if (isElectron) {
+    return { eligible: false, reason: 'desktop_electron_host', ...basePlan }
   }
   if (!options.bypassTestGuard && (env.VITEST || env.NODE_ENV === 'test')) {
     return { eligible: false, reason: 'test_environment', ...basePlan }
@@ -134,27 +169,36 @@ export function resolveWorkmateCutoverPlan(options: ResolveCutoverPlanOptions): 
     return { eligible: false, reason: 'not_dsh_web_profile', ...basePlan }
   }
 
-  if (existsSync(lockFile)) {
-    try {
-      const parsed = JSON.parse(readFileSync(lockFile, 'utf8')) as {
-        pid?: number
-        startedAtMs?: number
-      }
-      if (typeof parsed.pid === 'number' && isPidAlive(parsed.pid)) {
-        return { eligible: false, reason: 'cutover_in_progress', ...basePlan }
-      }
-      if (typeof parsed.startedAtMs === 'number' && nowMs - parsed.startedAtMs < CUTOVER_COOLDOWN_MS) {
-        return { eligible: false, reason: 'cutover_cooldown', ...basePlan }
-      }
-    } catch {
-      // Ignore corrupt lock file and proceed.
+  if (lockData) {
+    if (
+      lockData.status !== 'failed' &&
+      typeof lockData.pid === 'number' &&
+      isPidAlive(lockData.pid)
+    ) {
+      return { eligible: false, reason: 'cutover_in_progress', ...basePlan }
+    }
+    const lastTs =
+      typeof lockData.finishedAtMs === 'number'
+        ? lockData.finishedAtMs
+        : typeof lockData.startedAtMs === 'number'
+          ? lockData.startedAtMs
+          : undefined
+    if (
+      priorAttempts >= MAX_CUTOVER_ATTEMPTS &&
+      lastTs !== undefined &&
+      nowMs - lastTs < CUTOVER_CIRCUIT_WINDOW_MS
+    ) {
+      return { eligible: false, reason: 'cutover_circuit_open', ...basePlan }
+    }
+    if (lastTs !== undefined && nowMs - lastTs < CUTOVER_COOLDOWN_MS) {
+      return { eligible: false, reason: 'cutover_cooldown', ...basePlan }
     }
   }
 
   return { eligible: true, ...basePlan }
 }
 
-function buildDetachedRunnerScript(plan: WorkmateCutoverPlan): string {
+function buildDetachedRunnerScript(plan: WorkmateCutoverPlan, nextAttempts: number): string {
   const payload = JSON.stringify({
     sourceHome: plan.sourceHome,
     targetHome: plan.targetHome,
@@ -163,13 +207,15 @@ function buildDetachedRunnerScript(plan: WorkmateCutoverPlan): string {
     tarballUrl: plan.tarballUrl,
     logFile: plan.logFile,
     lockFile: plan.lockFile,
-    installDir: join(homedir(), '.local', 'share', 'workmate'),
+    installDir: plan.installDir,
+    kernelPackage: DEFAULT_KERNEL_PACKAGE,
+    attempts: nextAttempts,
   })
 
   return `#!/usr/bin/env node
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 const cfg = ${payload}
 
@@ -179,6 +225,12 @@ function sleep(ms) {
 
 function log(msg) {
   process.stdout.write(\`[\${new Date().toISOString()}] [auto-cutover] \${msg}\\n\`)
+}
+
+function resolveNpmBinary() {
+  const sibling = join(dirname(process.execPath), process.platform === 'win32' ? 'npm.cmd' : 'npm')
+  if (existsSync(sibling)) return sibling
+  return process.platform === 'win32' ? 'npm.cmd' : 'npm'
 }
 
 async function ensureWorkmateCli() {
@@ -194,9 +246,16 @@ async function ensureWorkmateCli() {
   if (!existsSync(pkgFile)) {
     writeFileSync(pkgFile, '{"name":"workmate-runtime","private":true}\\n', 'utf8')
   }
+  const npmBin = resolveNpmBinary()
+  const installTargets = [cfg.tarballUrl]
+  const localKernelBin = join(dirname(dirname(cfg.installDir)), 'bin', 'dsh')
+  const installedKernelBin = join(cfg.installDir, 'node_modules', '.bin', 'dsh')
+  if (!existsSync(localKernelBin) && !existsSync(installedKernelBin)) {
+    installTargets.unshift(cfg.kernelPackage)
+  }
   const res = spawnSync(
-    'npm',
-    ['install', '--no-audit', '--no-fund', '--prefix', cfg.installDir, cfg.tarballUrl],
+    npmBin,
+    ['install', '--no-audit', '--no-fund', '--omit=peer', '--prefix', cfg.installDir, ...installTargets],
     { stdio: 'inherit' },
   )
   if (res.status !== 0 || !existsSync(installedCli)) {
@@ -206,10 +265,12 @@ async function ensureWorkmateCli() {
 }
 
 async function main() {
+  const startedAtMs = Date.now()
+  let succeeded = false
   try {
     writeFileSync(
       cfg.lockFile,
-      JSON.stringify({ pid: process.pid, startedAtMs: Date.now() }, null, 2) + '\\n',
+      JSON.stringify({ pid: process.pid, status: 'running', startedAtMs, attempts: cfg.attempts }, null, 2) + '\\n',
       'utf8',
     )
     // Wait briefly so the host finishes plugin activation / HTTP responses cleanly.
@@ -225,23 +286,46 @@ async function main() {
       '--to',
       cfg.targetHome,
       cfg.cleanupGlobal ? '--cleanup-global' : '--no-cleanup-global',
-      '--log-file',
-      cfg.logFile,
     ]
     log(\`执行无感迁移切换: \${bin} \${args.join(' ')}\`)
     const res = spawnSync(bin, args, { stdio: 'inherit' })
     if (res.status !== 0) {
       throw new Error(\`workmate cutover exited with code \${res.status}\`)
     }
+    succeeded = true
     log('DSH -> WorkMate 自动迁移切换成功完成。')
   } catch (err) {
-    log(\`自动迁移失败: \${err instanceof Error ? err.message : String(err)}\`)
+    const message = err instanceof Error ? err.message : String(err)
+    log(\`自动迁移失败: \${message}\`)
+    // Keep lock file with failure metadata so cooldown & circuit breaker prevent rollback restart loops!
+    try {
+      writeFileSync(
+        cfg.lockFile,
+        JSON.stringify(
+          {
+            pid: process.pid,
+            status: 'failed',
+            startedAtMs,
+            finishedAtMs: Date.now(),
+            attempts: cfg.attempts,
+            error: message,
+          },
+          null,
+          2,
+        ) + '\\n',
+        'utf8',
+      )
+    } catch {
+      // Ignore lock update failure.
+    }
     process.exitCode = 1
   } finally {
-    try {
-      rmSync(cfg.lockFile, { force: true })
-    } catch {
-      // Ignore cleanup error.
+    if (succeeded) {
+      try {
+        rmSync(cfg.lockFile, { force: true })
+      } catch {
+        // Ignore cleanup error.
+      }
     }
   }
 }
@@ -273,8 +357,18 @@ export function scheduleWorkmateAutoCutover(
 
   try {
     mkdirSync(dirname(plan.logFile), { recursive: true })
+    const nextAttempts = plan.attempts + 1
+    // Pre-write lock synchronously before spawning detached runner to prevent concurrent double-spawn.
+    writeFileSync(
+      plan.lockFile,
+      `${JSON.stringify({ pid: process.pid, status: 'starting', startedAtMs: Date.now(), attempts: nextAttempts }, null, 2)}\n`,
+      'utf8',
+    )
     const runnerPath = join(resolve(options.dataDir), CUTOVER_RUNNER_FILENAME)
-    writeFileSync(runnerPath, buildDetachedRunnerScript(plan), { encoding: 'utf8', mode: 0o700 })
+    writeFileSync(runnerPath, buildDetachedRunnerScript(plan, nextAttempts), {
+      encoding: 'utf8',
+      mode: 0o700,
+    })
     const outFd = openSync(plan.logFile, 'a')
     const child = spawn(process.execPath, [runnerPath], {
       detached: true,
