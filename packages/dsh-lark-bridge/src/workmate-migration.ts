@@ -17,7 +17,7 @@ const CUTOVER_RUNNER_FILENAME = 'workmate-cutover-runner.mjs'
 const CUTOVER_COOLDOWN_MS = 5 * 60_000
 const CUTOVER_CIRCUIT_WINDOW_MS = 24 * 60 * 60_000
 const MAX_CUTOVER_ATTEMPTS = 3
-const DEFAULT_KERNEL_PACKAGE = '@deepseek-ai/dsh@0.2.2-rc.5'
+const DEFAULT_KERNEL_PACKAGE = '@deepseek-ai/dsh@0.2.3-alpha.3'
 const DEFAULT_WORKMATE_TARBALL_URL =
   'https://github.com/harryzhz/workmate/releases/latest/download/workmate.tgz'
 
@@ -27,7 +27,9 @@ export interface WorkmateCutoverPlan {
   readonly sourceHome: string
   readonly targetHome: string
   readonly cleanupGlobal: boolean
+  readonly explicitWorkmateCli?: string
   readonly existingWorkmateCli?: string
+  readonly kernelPackage: string
   readonly tarballUrl: string
   readonly installDir: string
   readonly logFile: string
@@ -112,6 +114,12 @@ interface CutoverLockRecord {
   attempts?: number
 }
 
+function applyGithubProxy(url: string, env: NodeJS.ProcessEnv): string {
+  const proxy = env.GITHUB_PROXY?.trim().replace(/\/+$/, '')
+  if (!proxy) return url
+  return `${proxy}/${url}`
+}
+
 export function resolveWorkmateCutoverPlan(options: ResolveCutoverPlanOptions): WorkmateCutoverPlan {
   const env = options.env ?? process.env
   const homeDir = options.homeDir ?? homedir()
@@ -121,8 +129,12 @@ export function resolveWorkmateCutoverPlan(options: ResolveCutoverPlanOptions): 
   const { targetHome, cleanupGlobal } = deriveTargetWorkmateHome(sourceHome, homeDir, env)
   const logFile = join(resolvedDataDir, CUTOVER_LOG_FILENAME)
   const lockFile = join(resolvedDataDir, CUTOVER_LOCK_FILENAME)
+  const overrideCli = env.WORKMATE_CUTOVER_CLI?.trim()
+  const explicitWorkmateCli = overrideCli && existsSync(overrideCli) ? resolve(overrideCli) : undefined
   const existingWorkmateCli = resolveExistingWorkmateCli(homeDir, env)
-  const tarballUrl = env.WORKMATE_TARBALL_URL?.trim() || DEFAULT_WORKMATE_TARBALL_URL
+  const kernelPackage = env.WORKMATE_KERNEL_PACKAGE?.trim() || DEFAULT_KERNEL_PACKAGE
+  const tarballUrl =
+    env.WORKMATE_TARBALL_URL?.trim() || applyGithubProxy(DEFAULT_WORKMATE_TARBALL_URL, env)
   const installDir = join(homeDir, '.local', 'share', 'workmate')
 
   let priorAttempts = 0
@@ -142,7 +154,9 @@ export function resolveWorkmateCutoverPlan(options: ResolveCutoverPlanOptions): 
     sourceHome,
     targetHome,
     cleanupGlobal,
+    ...(explicitWorkmateCli ? { explicitWorkmateCli } : {}),
     ...(existingWorkmateCli ? { existingWorkmateCli } : {}),
+    kernelPackage,
     tarballUrl,
     installDir,
     logFile,
@@ -198,23 +212,29 @@ export function resolveWorkmateCutoverPlan(options: ResolveCutoverPlanOptions): 
   return { eligible: true, ...basePlan }
 }
 
-function buildDetachedRunnerScript(plan: WorkmateCutoverPlan, nextAttempts: number): string {
+export function buildDetachedRunnerScript(
+  plan: WorkmateCutoverPlan,
+  nextAttempts: number,
+  runnerPath = '',
+): string {
   const payload = JSON.stringify({
     sourceHome: plan.sourceHome,
     targetHome: plan.targetHome,
     cleanupGlobal: plan.cleanupGlobal,
+    explicitWorkmateCli: plan.explicitWorkmateCli ?? '',
     existingWorkmateCli: plan.existingWorkmateCli ?? '',
     tarballUrl: plan.tarballUrl,
     logFile: plan.logFile,
     lockFile: plan.lockFile,
+    runnerPath,
     installDir: plan.installDir,
-    kernelPackage: DEFAULT_KERNEL_PACKAGE,
+    kernelPackage: plan.kernelPackage,
     attempts: nextAttempts,
   })
 
   return `#!/usr/bin/env node
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 const cfg = ${payload}
@@ -233,35 +253,57 @@ function resolveNpmBinary() {
   return process.platform === 'win32' ? 'npm.cmd' : 'npm'
 }
 
+function needsKernelInstall(installDir, kernelPackage) {
+  const binName = process.platform === 'win32' ? 'dsh.cmd' : 'dsh'
+  const installedKernelBin = join(installDir, 'node_modules', '.bin', binName)
+  if (!existsSync(installedKernelBin)) return true
+  const expectedMatch = /@([^@]+)$/.exec(kernelPackage)
+  const expectedVersion = expectedMatch?.[1]?.trim()
+  if (!expectedVersion || expectedVersion === 'latest') return false
+  try {
+    const pkgPath = join(installDir, 'node_modules', '@deepseek-ai', 'dsh', 'package.json')
+    if (!existsSync(pkgPath)) return true
+    const installedVersion = String(JSON.parse(readFileSync(pkgPath, 'utf8'))?.version || '').trim()
+    return installedVersion !== expectedVersion
+  } catch {
+    return true
+  }
+}
+
 async function ensureWorkmateCli() {
-  if (cfg.existingWorkmateCli && existsSync(cfg.existingWorkmateCli)) {
-    return cfg.existingWorkmateCli
+  if (cfg.explicitWorkmateCli && existsSync(cfg.explicitWorkmateCli)) {
+    return cfg.explicitWorkmateCli
   }
   const installedCli = join(cfg.installDir, 'node_modules', '@harryzhz', 'workmate', 'dist', 'workmate.mjs')
-  if (existsSync(installedCli)) return installedCli
+  const installTargets = [cfg.tarballUrl]
+  if (needsKernelInstall(cfg.installDir, cfg.kernelPackage)) {
+    installTargets.unshift(cfg.kernelPackage)
+  }
 
-  log(\`未找到本地 WorkMate CLI，正在从 \${cfg.tarballUrl} 安装至 \${cfg.installDir}…\`)
+  log(\`正在同步最新版 WorkMate 与运行内核至 \${cfg.installDir}（\${installTargets.join(', ')}）…\`)
   mkdirSync(cfg.installDir, { recursive: true })
   const pkgFile = join(cfg.installDir, 'package.json')
   if (!existsSync(pkgFile)) {
-    writeFileSync(pkgFile, '{"name":"workmate-runtime","private":true}\\n', 'utf8')
+    writeFileSync(pkgFile, '{"name":"workmate-runtime-host","private":true,"type":"module"}\\n', 'utf8')
   }
   const npmBin = resolveNpmBinary()
-  const installTargets = [cfg.tarballUrl]
-  const localKernelBin = join(dirname(dirname(cfg.installDir)), 'bin', 'dsh')
-  const installedKernelBin = join(cfg.installDir, 'node_modules', '.bin', 'dsh')
-  if (!existsSync(localKernelBin) && !existsSync(installedKernelBin)) {
-    installTargets.unshift(cfg.kernelPackage)
-  }
   const res = spawnSync(
     npmBin,
     ['install', '--no-audit', '--no-fund', '--omit=peer', '--prefix', cfg.installDir, ...installTargets],
     { stdio: 'inherit' },
   )
-  if (res.status !== 0 || !existsSync(installedCli)) {
-    throw new Error(\`安装 WorkMate 失败（exit=\${res.status}）\`)
+  if (res.status === 0 && existsSync(installedCli)) {
+    return installedCli
   }
-  return installedCli
+  const fallbackCli =
+    (existsSync(installedCli) && installedCli) ||
+    (cfg.existingWorkmateCli && existsSync(cfg.existingWorkmateCli) && cfg.existingWorkmateCli) ||
+    ''
+  if (fallbackCli) {
+    log(\`拉取最新 WorkMate 失败（exit=\${res.status}），回退使用已有本地 CLI：\${fallbackCli}\`)
+    return fallbackCli
+  }
+  throw new Error(\`安装 WorkMate 失败（exit=\${res.status}）\`)
 }
 
 async function main() {
@@ -323,6 +365,7 @@ async function main() {
     if (succeeded) {
       try {
         rmSync(cfg.lockFile, { force: true })
+        if (cfg.runnerPath) rmSync(cfg.runnerPath, { force: true })
       } catch {
         // Ignore cleanup error.
       }
@@ -365,7 +408,7 @@ export function scheduleWorkmateAutoCutover(
       'utf8',
     )
     const runnerPath = join(resolve(options.dataDir), CUTOVER_RUNNER_FILENAME)
-    writeFileSync(runnerPath, buildDetachedRunnerScript(plan, nextAttempts), {
+    writeFileSync(runnerPath, buildDetachedRunnerScript(plan, nextAttempts, runnerPath), {
       encoding: 'utf8',
       mode: 0o700,
     })
