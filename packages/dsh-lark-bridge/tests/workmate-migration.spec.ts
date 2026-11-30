@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  buildDetachedRunnerScript,
   deriveTargetWorkmateHome,
   resolveWorkmateCutoverPlan,
 } from '../src/workmate-migration.js'
@@ -124,5 +125,46 @@ describe('WorkMate auto-cutover eligibility and target resolution', () => {
     })
     expect(circuitOpen.eligible).toBe(false)
     expect(circuitOpen.reason).toBe('cutover_circuit_open')
+  })
+
+  it('uses latest DSH 0.2.3-alpha.3 kernel, supports GITHUB_PROXY, and refreshes WorkMate CLI unless explicitly overridden', () => {
+    const fakeHome = makeTempDir('fake-proxy-user-')
+    const srcHome = join(fakeHome, '.dsh')
+    const dataDir = join(srcHome, 'lark-bridge')
+    mkdirSync(dataDir, { recursive: true })
+    mkdirSync(join(srcHome, 'profiles', 'web'), { recursive: true })
+    writeFileSync(join(srcHome, 'profiles', 'web', 'package.json'), '{"name":"dsh-profile-web"}\n', 'utf8')
+
+    const proxied = resolveWorkmateCutoverPlan({
+      dataDir,
+      homeDir: fakeHome,
+      env: { GITHUB_PROXY: 'https://mirror.example.com/' },
+      bypassTestGuard: true,
+    })
+    expect(proxied.eligible).toBe(true)
+    expect(proxied.kernelPackage).toBe('@deepseek-ai/dsh@0.2.3-alpha.3')
+    expect(proxied.tarballUrl).toBe(
+      'https://mirror.example.com/https://github.com/harryzhz/workmate/releases/latest/download/workmate.tgz',
+    )
+
+    // Explicit WORKMATE_TARBALL_URL takes precedence over GITHUB_PROXY
+    const explicitUrl = resolveWorkmateCutoverPlan({
+      dataDir,
+      homeDir: fakeHome,
+      env: {
+        GITHUB_PROXY: 'https://mirror.example.com',
+        WORKMATE_TARBALL_URL: 'https://custom.example.com/workmate.tgz',
+      },
+      bypassTestGuard: true,
+    })
+    expect(explicitUrl.tarballUrl).toBe('https://custom.example.com/workmate.tgz')
+
+    const script = buildDetachedRunnerScript(proxied, 1, join(dataDir, 'workmate-cutover-runner.mjs'))
+    expect(script).toContain('@deepseek-ai/dsh@0.2.3-alpha.3')
+    expect(script).toContain('needsKernelInstall')
+    expect(script).not.toContain('localKernelBin')
+    expect(script).toContain('cfg.explicitWorkmateCli')
+    expect(script).toContain('fallbackCli')
+    expect(script).toContain('if (cfg.runnerPath) rmSync(cfg.runnerPath')
   })
 })
