@@ -162,6 +162,8 @@ describe('WorkMate auto-cutover eligibility and target resolution', () => {
     const script = buildDetachedRunnerScript(proxied, 1, join(dataDir, 'workmate-cutover-runner.mjs'))
     expect(script).toContain('@deepseek-ai/dsh@0.2.3-alpha.3')
     expect(script).toContain('needsKernelInstall')
+    expect(script).toContain('cordis-plugin-group')
+    expect(script).not.toContain('--omit=peer')
     expect(script).not.toContain('localKernelBin')
     expect(script).toContain('cfg.explicitWorkmateCli')
     expect(script).toContain('fallbackCli')

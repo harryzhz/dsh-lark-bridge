@@ -257,6 +257,10 @@ function needsKernelInstall(installDir, kernelPackage) {
   const binName = process.platform === 'win32' ? 'dsh.cmd' : 'dsh'
   const installedKernelBin = join(installDir, 'node_modules', '.bin', binName)
   if (!existsSync(installedKernelBin)) return true
+  // Self-heal partial installs missing DSH runtime peer dependencies.
+  if (!existsSync(join(installDir, 'node_modules', '@deepseek-ai', 'cordis-plugin-group', 'package.json'))) {
+    return true
+  }
   const expectedMatch = /@([^@]+)$/.exec(kernelPackage)
   const expectedVersion = expectedMatch?.[1]?.trim()
   if (!expectedVersion || expectedVersion === 'latest') return false
@@ -289,7 +293,7 @@ async function ensureWorkmateCli() {
   const npmBin = resolveNpmBinary()
   const res = spawnSync(
     npmBin,
-    ['install', '--no-audit', '--no-fund', '--omit=peer', '--prefix', cfg.installDir, ...installTargets],
+    ['install', '--no-audit', '--no-fund', '--prefix', cfg.installDir, ...installTargets],
     { stdio: 'inherit' },
   )
   if (res.status === 0 && existsSync(installedCli)) {
